@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { ProceduralTextureSet } from '../engine/TextureFactory';
 import type { PlayerCombatSnapshot } from '../combat/CombatSystem';
-import { clampNumber, dampNumber, lerpNumber, smoothstep } from '../math';
+import type { IdlePoseState } from '../player/PlayerIdleInteraction';
+import { clampNumber, dampNumber, lerpNumber, normalizeAngle, smoothstep } from '../math';
 
 interface WarriorPose {
   rigY: number;
@@ -19,11 +20,14 @@ interface WarriorPose {
   chestY: number;
   headRx: number;
   headRy: number;
+  headRz: number;
   lShoulderRx: number;
   lShoulderRy: number;
   lShoulderRz: number;
   lElbowRx: number;
   lWristRx: number;
+  lWristRy: number;
+  lWristRz: number;
   rShoulderRx: number;
   rShoulderRy: number;
   rShoulderRz: number;
@@ -42,6 +46,9 @@ interface WarriorPose {
   swordRx: number;
   swordRy: number;
   swordRz: number;
+  shieldRx: number;
+  shieldRy: number;
+  shieldRz: number;
   cloakUpperRx: number;
   cloakLowerRx: number;
 }
@@ -63,11 +70,14 @@ function createNeutralPose(): WarriorPose {
     chestY: 0.24,
     headRx: 0,
     headRy: 0,
+    headRz: 0,
     lShoulderRx: 0,
     lShoulderRy: 0,
     lShoulderRz: 0.14,
     lElbowRx: -0.22,
     lWristRx: 0,
+    lWristRy: 0,
+    lWristRz: 0,
     rShoulderRx: 0,
     rShoulderRy: 0,
     rShoulderRz: -0.14,
@@ -86,6 +96,9 @@ function createNeutralPose(): WarriorPose {
     swordRx: Math.PI * 0.42,
     swordRy: 0.12,
     swordRz: -0.12,
+    shieldRx: 0,
+    shieldRy: 0,
+    shieldRz: 0,
     cloakUpperRx: 0.14,
     cloakLowerRx: 0.08,
   };
@@ -94,10 +107,11 @@ function createNeutralPose(): WarriorPose {
 /**
  * Procedural Dark-Fantasy Humanoid Warrior with full multi-joint skeletal hierarchy:
  * - Pelvis -> Torso -> Chest -> Head + 2-segment Cloak
- * - Shoulders -> Elbows -> Wrists -> Socketed Greatsword / Back Scabbard
+ * - Shoulders -> Elbows -> Wrists -> Socketed Greatsword / Back Scabbard + Slash Trail
  * - Hips -> Knees -> Ankles
- * - Damped cross-state animation controller: Idle, Walk, Run, Turn lean, Deceleration settle,
- *   Draw/Sheathe, 3-Hit Light Combo, Heavy Cleave, Dodge Roll, Recovery, Hurt, Interact, Death.
+ * - Expressive, low-attenuation controller: Idle breathing, Walk, Run, Turn pivot,
+ *   Stop settle, Natural Jump (Takeoff/Ascent/Apex/Descent/Landing), Pelvis-centered Dodge Roll,
+ *   Draw/Sheathe, 3-Hit Light Combo, Heavy Cleave, Hurt, Interact, Death.
  */
 export class WarriorModel {
   readonly root = new THREE.Group();
@@ -129,7 +143,14 @@ export class WarriorModel {
   private readonly backScabbardGroup = new THREE.Group();
   readonly backSwordHiltGroup = new THREE.Group();
   readonly handSwordGroup = new THREE.Group();
+  readonly shieldGroup = new THREE.Group();
+  readonly worldEffectsGroup = new THREE.Group();
+  readonly handPebbleMesh: THREE.Mesh;
+  readonly worldPebbleMesh: THREE.Mesh;
+  private readonly bladeTrailMesh: THREE.Mesh;
+  private readonly bladeTrailMat: THREE.MeshBasicMaterial;
   private readonly armorMat: THREE.MeshStandardMaterial;
+  private readonly shieldTrimMat: THREE.MeshStandardMaterial;
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
@@ -139,8 +160,11 @@ export class WarriorModel {
 
   private gaitPhase = 0;
   private prevSpeed = 0;
+  private prevActionState: PlayerCombatSnapshot['actionState'] = 'idle';
   private stopSettleTimer = 0;
   private hitFlashTimer = 0;
+  private shieldFlashTimer = 0;
+  private deathAnimTimer = 0;
   private initializedPose = false;
 
   constructor(textures: ProceduralTextureSet) {
@@ -160,6 +184,8 @@ export class WarriorModel {
       metalness: 0.82,
       roughness: 0.28,
     });
+    this.shieldTrimMat = trimmedBronzeMat.clone();
+    this.materials.push(this.shieldTrimMat);
 
     const bladeSteelMat = new THREE.MeshStandardMaterial({
       color: 0xb5bfcf,
@@ -195,6 +221,15 @@ export class WarriorModel {
       depthWrite: false,
     });
 
+    this.bladeTrailMat = new THREE.MeshBasicMaterial({
+      color: 0xe2b47c,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
     this.materials.push(
       darkSteelMat,
       trimmedBronzeMat,
@@ -203,6 +238,7 @@ export class WarriorModel {
       tatteredCloakMat,
       emberVisorMat,
       shadowMat,
+      this.bladeTrailMat,
     );
 
     const shadowGeo = new THREE.CircleGeometry(0.66, 24);
@@ -214,7 +250,15 @@ export class WarriorModel {
 
     this.root.add(this.bodyRig);
 
-    // 1. Pelvis Root (height = 0.88m above ground)
+    // Procedural Sword Swing Trail attached to bodyRig
+    const trailGeo = new THREE.RingGeometry(0.92, 1.92, 24, 1, -Math.PI * 0.42, Math.PI * 0.92);
+    this.geometries.push(trailGeo);
+    this.bladeTrailMesh = new THREE.Mesh(trailGeo, this.bladeTrailMat);
+    this.bladeTrailMesh.position.set(0, 1.15, 0.22);
+    this.bladeTrailMesh.visible = false;
+    this.bodyRig.add(this.bladeTrailMesh);
+
+    // 1. Pelvis Root (height = 0.88m above ground — serves as center-of-mass pivot for dodge roll!)
     this.pelvisPivot.position.set(0, 0.88, 0);
     this.bodyRig.add(this.pelvisPivot);
 
@@ -471,11 +515,121 @@ export class WarriorModel {
     this.handSwordGroup.visible = false;
     this.rightWristPivot.add(this.handSwordGroup);
 
+    // 7b. Dark-Fantasy Kite Shield mounted on Left Forearm / Wrist Pivot
+    const shieldShape = new THREE.Shape();
+    shieldShape.moveTo(-0.24, 0.28);
+    shieldShape.quadraticCurveTo(0, 0.34, 0.24, 0.28);
+    shieldShape.lineTo(0.22, -0.04);
+    shieldShape.quadraticCurveTo(0.14, -0.26, 0, -0.38);
+    shieldShape.quadraticCurveTo(-0.14, -0.26, -0.22, -0.04);
+    shieldShape.closePath();
+
+    const shieldBodyGeo = new THREE.ExtrudeGeometry(shieldShape, {
+      depth: 0.032,
+      bevelEnabled: true,
+      bevelThickness: 0.012,
+      bevelSize: 0.012,
+      bevelSegments: 2,
+    });
+    shieldBodyGeo.center();
+    const shieldBossGeo = new THREE.SphereGeometry(0.082, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    const shieldSpineGeo = new THREE.BoxGeometry(0.046, 0.62, 0.048);
+    const shieldRimBarGeo = new THREE.BoxGeometry(0.46, 0.04, 0.05);
+    this.geometries.push(shieldBodyGeo, shieldBossGeo, shieldSpineGeo, shieldRimBarGeo);
+
+    const shieldPlate = new THREE.Mesh(shieldBodyGeo, darkSteelMat);
+    shieldPlate.castShadow = true;
+    shieldPlate.receiveShadow = true;
+
+    const shieldBoss = new THREE.Mesh(shieldBossGeo, this.shieldTrimMat);
+    shieldBoss.rotation.x = Math.PI * 0.5;
+    shieldBoss.position.set(0, 0.06, 0.02);
+
+    const shieldSpine = new THREE.Mesh(shieldSpineGeo, this.shieldTrimMat);
+    shieldSpine.position.set(0, -0.02, 0.008);
+
+    const shieldRimBar = new THREE.Mesh(shieldRimBarGeo, this.shieldTrimMat);
+    shieldRimBar.position.set(0, 0.27, 0.006);
+
+    const shieldInnerPivot = new THREE.Group();
+    // Face +Z in shieldInnerPivot points outward along -X of left forearm
+    shieldInnerPivot.rotation.y = -Math.PI * 0.5;
+    shieldInnerPivot.add(shieldPlate, shieldBoss, shieldSpine, shieldRimBar);
+
+    this.shieldGroup.add(shieldInnerPivot);
+    this.shieldGroup.position.set(-0.072, 0.13, 0.015);
+    this.leftWristPivot.add(this.shieldGroup);
+
+    // 8. Pooled 3D Faceted Pebble for secret idle camera throw (hand-held + world ballistic)
+    const pebbleGeo = new THREE.DodecahedronGeometry(0.068, 0);
+    const pebbleMat = new THREE.MeshStandardMaterial({
+      color: 0x6f6c66,
+      map: textures.stoneAlbedo,
+      bumpMap: textures.stoneBump,
+      bumpScale: 0.04,
+      roughness: 0.9,
+      metalness: 0.06,
+      flatShading: true,
+    });
+    this.geometries.push(pebbleGeo);
+    this.materials.push(pebbleMat);
+
+    this.handPebbleMesh = new THREE.Mesh(pebbleGeo, pebbleMat);
+    this.handPebbleMesh.position.set(0, -0.075, 0.035);
+    this.handPebbleMesh.castShadow = true;
+    this.handPebbleMesh.visible = false;
+    this.rightWristPivot.add(this.handPebbleMesh);
+
+    this.worldEffectsGroup.name = 'WarriorWorldEffects';
+    this.worldPebbleMesh = new THREE.Mesh(pebbleGeo, pebbleMat);
+    this.worldPebbleMesh.castShadow = true;
+    this.worldPebbleMesh.receiveShadow = true;
+    this.worldPebbleMesh.visible = false;
+    this.worldEffectsGroup.add(this.worldPebbleMesh);
+
     this.applyPoseToRig();
   }
 
   triggerHitFlash(): void {
     this.hitFlashTimer = 0.11;
+  }
+
+  triggerShieldFlash(): void {
+    this.shieldFlashTimer = 0.18;
+  }
+
+  getRightHandWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    out.set(0, -0.08, 0.03);
+    return this.rightWristPivot.localToWorld(out);
+  }
+
+  getHeadWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    out.set(0, 0.12, 0.05);
+    return this.headPivot.localToWorld(out);
+  }
+
+  resetPose(): void {
+    this.gaitPhase = 0;
+    this.prevSpeed = 0;
+    this.prevActionState = 'idle';
+    this.stopSettleTimer = 0;
+    this.hitFlashTimer = 0;
+    this.shieldFlashTimer = 0;
+    this.deathAnimTimer = 0;
+    this.initializedPose = false;
+    this.armorMat.emissive.setHex(0x000000);
+    this.armorMat.emissiveIntensity = 0;
+    this.shieldTrimMat.emissive.setHex(0x000000);
+    this.shieldTrimMat.emissiveIntensity = 0;
+    this.bladeTrailMesh.visible = false;
+    this.bladeTrailMat.opacity = 0;
+    this.handPebbleMesh.visible = false;
+    this.worldPebbleMesh.visible = false;
+    Object.assign(this.currentPose, createNeutralPose());
+    Object.assign(this.targetPose, createNeutralPose());
+    this.applyPoseToRig();
   }
 
   getPoseSnapshot(): Readonly<WarriorPose> {
@@ -488,14 +642,31 @@ export class WarriorModel {
     elapsedTime: number,
     combat: PlayerCombatSnapshot,
     turnRate = 0,
+    idlePose?: IdlePoseState,
   ): void {
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
       this.armorMat.emissive.setHex(this.hitFlashTimer > 0 ? 0xa3261b : 0x000000);
       this.armorMat.emissiveIntensity = this.hitFlashTimer > 0 ? 1.15 : 0;
     }
+    if (this.shieldFlashTimer > 0) {
+      this.shieldFlashTimer = Math.max(0, this.shieldFlashTimer - dt);
+      this.shieldTrimMat.emissive.setHex(this.shieldFlashTimer > 0 ? 0xffb347 : 0x000000);
+      this.shieldTrimMat.emissiveIntensity = this.shieldFlashTimer > 0 ? 1.35 : 0;
+    }
 
     const state = combat.actionState;
+    if (state === 'dead') {
+      this.deathAnimTimer += dt;
+    } else {
+      this.deathAnimTimer = 0;
+    }
+
+    // Normalize pelvisRx modulo 2*PI as soon as dodge ends so rig never unwinds backward
+    if (this.prevActionState === 'dodging' && state !== 'dodging') {
+      this.currentPose.pelvisRx = normalizeAngle(this.currentPose.pelvisRx);
+    }
+    this.prevActionState = state;
 
     // Sword visibility switches smoothly at exact grip moment on back scabbard
     let showInHand = combat.weaponStance === 'combat_ready';
@@ -507,14 +678,44 @@ export class WarriorModel {
     this.handSwordGroup.visible = showInHand;
     this.backSwordHiltGroup.visible = !showInHand;
 
+    // Pooled 3D pebble visibility & position (hand vs ground/flight)
+    if (idlePose?.active) {
+      this.handPebbleMesh.visible = idlePose.pebbleMode === 'in_hand';
+      if (idlePose.pebbleMode === 'ground' || idlePose.pebbleMode === 'airborne') {
+        this.worldPebbleMesh.visible = true;
+        this.worldPebbleMesh.position.set(
+          idlePose.pebblePos.x,
+          idlePose.pebblePos.y,
+          idlePose.pebblePos.z,
+        );
+        if (idlePose.pebbleMode === 'airborne') {
+          this.worldPebbleMesh.rotation.x += dt * 11;
+          this.worldPebbleMesh.rotation.z += dt * 8;
+        }
+      } else {
+        this.worldPebbleMesh.visible = false;
+      }
+    } else {
+      this.handPebbleMesh.visible = false;
+      this.worldPebbleMesh.visible = false;
+    }
+
     // Detect braking / stopping settle beat
-    if (this.prevSpeed > 2.2 && horizontalSpeed < 0.65 && (state === 'idle' || state === 'moving')) {
-      this.stopSettleTimer = 0.24;
+    if (
+      combat.isGrounded &&
+      this.prevSpeed > 1.8 &&
+      horizontalSpeed < 0.75 &&
+      (state === 'idle' || state === 'moving')
+    ) {
+      this.stopSettleTimer = 0.26;
     }
     this.prevSpeed = horizontalSpeed;
     if (this.stopSettleTimer > 0) {
       this.stopSettleTimer = Math.max(0, this.stopSettleTimer - dt);
     }
+
+    // Blade swing trail visual
+    this.updateBladeTrail(state, combat.attackProgress);
 
     const blendRate = this.computeTargetPose(
       horizontalSpeed,
@@ -523,6 +724,7 @@ export class WarriorModel {
       combat,
       showInHand,
       turnRate,
+      idlePose,
     );
 
     if (!this.initializedPose) {
@@ -546,11 +748,14 @@ export class WarriorModel {
       c.chestY = dampNumber(c.chestY, t.chestY, blendRate, dt);
       c.headRx = dampNumber(c.headRx, t.headRx, blendRate, dt);
       c.headRy = dampNumber(c.headRy, t.headRy, blendRate, dt);
+      c.headRz = dampNumber(c.headRz, t.headRz, blendRate, dt);
       c.lShoulderRx = dampNumber(c.lShoulderRx, t.lShoulderRx, blendRate, dt);
       c.lShoulderRy = dampNumber(c.lShoulderRy, t.lShoulderRy, blendRate, dt);
       c.lShoulderRz = dampNumber(c.lShoulderRz, t.lShoulderRz, blendRate, dt);
       c.lElbowRx = dampNumber(c.lElbowRx, t.lElbowRx, blendRate, dt);
       c.lWristRx = dampNumber(c.lWristRx, t.lWristRx, blendRate, dt);
+      c.lWristRy = dampNumber(c.lWristRy, t.lWristRy, blendRate, dt);
+      c.lWristRz = dampNumber(c.lWristRz, t.lWristRz, blendRate, dt);
       c.rShoulderRx = dampNumber(c.rShoulderRx, t.rShoulderRx, blendRate, dt);
       c.rShoulderRy = dampNumber(c.rShoulderRy, t.rShoulderRy, blendRate, dt);
       c.rShoulderRz = dampNumber(c.rShoulderRz, t.rShoulderRz, blendRate, dt);
@@ -569,11 +774,60 @@ export class WarriorModel {
       c.swordRx = dampNumber(c.swordRx, t.swordRx, blendRate, dt);
       c.swordRy = dampNumber(c.swordRy, t.swordRy, blendRate, dt);
       c.swordRz = dampNumber(c.swordRz, t.swordRz, blendRate, dt);
-      c.cloakUpperRx = dampNumber(c.cloakUpperRx, t.cloakUpperRx, blendRate * 0.85, dt);
-      c.cloakLowerRx = dampNumber(c.cloakLowerRx, t.cloakLowerRx, blendRate * 0.85, dt);
+      c.shieldRx = dampNumber(c.shieldRx, t.shieldRx, blendRate, dt);
+      c.shieldRy = dampNumber(c.shieldRy, t.shieldRy, blendRate, dt);
+      c.shieldRz = dampNumber(c.shieldRz, t.shieldRz, blendRate, dt);
+      c.cloakUpperRx = dampNumber(c.cloakUpperRx, t.cloakUpperRx, blendRate * 0.8, dt);
+      c.cloakLowerRx = dampNumber(c.cloakLowerRx, t.cloakLowerRx, blendRate * 0.8, dt);
     }
 
     this.applyPoseToRig();
+  }
+
+  private updateBladeTrail(state: PlayerCombatSnapshot['actionState'], p: number): void {
+    const active =
+      (state === 'attack_light_1' ||
+        state === 'attack_light_2' ||
+        state === 'attack_light_3' ||
+        state === 'attack_heavy') &&
+      p >= 0.24 &&
+      p <= 0.78;
+
+    if (!active) {
+      this.bladeTrailMesh.visible = false;
+      this.bladeTrailMat.opacity = 0;
+      return;
+    }
+
+    this.bladeTrailMesh.visible = true;
+    const norm = (p - 0.24) / 0.54;
+    const fade = Math.sin(norm * Math.PI);
+
+    if (state === 'attack_heavy') {
+      this.bladeTrailMat.color.setHex(0xe86b38);
+      this.bladeTrailMat.opacity = fade * 0.48;
+      this.bladeTrailMesh.position.set(0.08, 1.32, 0.35);
+      this.bladeTrailMesh.rotation.set(0.15, Math.PI * 0.5, -lerpNumber(-0.8, 1.1, norm));
+      this.bladeTrailMesh.scale.set(1.18, 1.18, 1.0);
+    } else if (state === 'attack_light_3') {
+      this.bladeTrailMat.color.setHex(0xe89448);
+      this.bladeTrailMat.opacity = fade * 0.45;
+      this.bladeTrailMesh.position.set(0, 1.08, 0.2);
+      this.bladeTrailMesh.rotation.set(Math.PI * 0.48, 0.12, lerpNumber(-1.4, 1.6, norm));
+      this.bladeTrailMesh.scale.set(1.22, 1.22, 1.0);
+    } else if (state === 'attack_light_2') {
+      this.bladeTrailMat.color.setHex(0xdcb47e);
+      this.bladeTrailMat.opacity = fade * 0.38;
+      this.bladeTrailMesh.position.set(0, 1.15, 0.28);
+      this.bladeTrailMesh.rotation.set(Math.PI * 0.38, -0.45, lerpNumber(1.0, -1.2, norm));
+      this.bladeTrailMesh.scale.set(1.02, 1.02, 1.0);
+    } else {
+      this.bladeTrailMat.color.setHex(0xdcb47e);
+      this.bladeTrailMat.opacity = fade * 0.38;
+      this.bladeTrailMesh.position.set(0, 1.18, 0.28);
+      this.bladeTrailMesh.rotation.set(Math.PI * 0.38, 0.42, lerpNumber(-1.1, 1.1, norm));
+      this.bladeTrailMesh.scale.set(1.02, 1.02, 1.0);
+    }
   }
 
   private resetTargetToNeutral(): void {
@@ -593,11 +847,14 @@ export class WarriorModel {
     t.chestY = 0.24;
     t.headRx = 0;
     t.headRy = 0;
+    t.headRz = 0;
     t.lShoulderRx = 0;
     t.lShoulderRy = 0;
     t.lShoulderRz = 0.14;
     t.lElbowRx = -0.22;
     t.lWristRx = 0;
+    t.lWristRy = 0;
+    t.lWristRz = 0;
     t.rShoulderRx = 0;
     t.rShoulderRy = 0;
     t.rShoulderRz = -0.14;
@@ -616,6 +873,9 @@ export class WarriorModel {
     t.swordRx = Math.PI * 0.42;
     t.swordRy = 0.12;
     t.swordRz = -0.12;
+    t.shieldRx = 0;
+    t.shieldRy = 0;
+    t.shieldRz = 0;
     t.cloakUpperRx = 0.14;
     t.cloakLowerRx = 0.08;
   }
@@ -627,60 +887,212 @@ export class WarriorModel {
     combat: PlayerCombatSnapshot,
     showInHand: boolean,
     turnRate: number,
+    idlePose?: IdlePoseState,
   ): number {
     this.resetTargetToNeutral();
     const t = this.targetPose;
     const state = combat.actionState;
 
-    // 1. DEATH: knees buckle then body collapses onto ground cleanly (never sinks underground)
+    // 1. DEATH: knee-buckle stagger -> heavy collapse onto floor cleanly without clipping underground
     if (state === 'dead') {
-      t.rigY = -0.68;
-      t.rigRx = -Math.PI * 0.44;
-      t.lHipRx = 0.28;
-      t.lKneeRx = 0.45;
-      t.rHipRx = -0.15;
-      t.rKneeRx = 0.35;
-      t.lShoulderRx = -0.65;
-      t.lShoulderRz = 0.45;
-      t.rShoulderRx = -0.45;
-      t.rShoulderRz = -0.55;
-      t.headRx = 0.25;
-      t.cloakUpperRx = 0.08;
-      return 7.5;
+      const p = clampNumber(this.deathAnimTimer / 1.25, 0, 1);
+      if (p < 0.34) {
+        const kneel = smoothstep(0, 0.34, p);
+        t.rigY = lerpNumber(0, -0.34, kneel);
+        t.rigRx = lerpNumber(0, 0.16, kneel);
+        t.torsoRx = lerpNumber(0, 0.34, kneel);
+        t.headRx = lerpNumber(0, 0.32, kneel);
+        t.lHipRx = lerpNumber(0, -0.82, kneel);
+        t.lKneeRx = lerpNumber(0.08, 1.48, kneel);
+        t.rHipRx = lerpNumber(0, -0.45, kneel);
+        t.rKneeRx = lerpNumber(0.08, 1.12, kneel);
+        t.lShoulderRx = lerpNumber(0, -0.45, kneel);
+        t.lShoulderRz = lerpNumber(0.14, 0.38, kneel);
+        t.rShoulderRx = lerpNumber(0, -0.24, kneel);
+        t.rShoulderRz = lerpNumber(-0.14, -0.42, kneel);
+        t.cloakUpperRx = 0.28;
+        return 14;
+      } else {
+        const fall = smoothstep(0.34, 1.0, p);
+        t.rigY = lerpNumber(-0.34, -0.73, fall);
+        t.rigRx = lerpNumber(0.16, -Math.PI * 0.45, fall);
+        t.rigRz = lerpNumber(0, 0.14, fall);
+        t.torsoRx = lerpNumber(0.34, 0.06, fall);
+        t.headRx = lerpNumber(0.32, 0.16, fall);
+        t.lHipRx = lerpNumber(-0.82, 0.24, fall);
+        t.lKneeRx = lerpNumber(1.48, 0.42, fall);
+        t.rHipRx = lerpNumber(-0.45, -0.18, fall);
+        t.rKneeRx = lerpNumber(1.12, 0.32, fall);
+        t.lShoulderRx = lerpNumber(-0.45, -0.85, fall);
+        t.lShoulderRz = lerpNumber(0.38, 0.56, fall);
+        t.lElbowRx = -0.36;
+        t.rShoulderRx = lerpNumber(-0.24, -0.52, fall);
+        t.rShoulderRz = lerpNumber(-0.42, -0.62, fall);
+        t.rElbowRx = -0.32;
+        t.cloakUpperRx = 0.08;
+        t.cloakLowerRx = 0.04;
+        return 12;
+      }
     }
 
-    // 2. DODGE ROLL: compressed knee tuck -> 360° roll -> cushioned recovery landing
+    // 2. PELVIS-CENTERED DODGE ROLL (Dark Souls tight tuck somersault, zero ground clipping!)
     if (state === 'dodging') {
       const p = combat.dodgeProgress;
+      t.rigRx = 0;
       if (p < 0.16) {
         const s = smoothstep(0, 0.16, p);
-        t.rigY = lerpNumber(0, -0.24, s);
-        t.rigRx = lerpNumber(0.15, 0.62, s);
+        t.rigY = lerpNumber(0, -0.26, s);
+        t.pelvisRx = lerpNumber(0.12, 0.56, s);
       } else if (p < 0.84) {
         const s = (p - 0.16) / 0.68;
-        t.rigY = Math.sin(s * Math.PI) * 0.34 - 0.06;
-        t.rigRx = 0.62 + s * (Math.PI * 2 - 0.68);
+        t.rigY = -0.24 + Math.sin(s * Math.PI) * 0.18;
+        t.pelvisRx = 0.56 + s * (Math.PI * 2 - 0.68);
       } else {
         const s = smoothstep(0.84, 1.0, p);
-        t.rigY = lerpNumber(0.06, -0.12, s);
-        t.rigRx = lerpNumber(-0.06, 0.12, s);
+        t.rigY = lerpNumber(-0.22, -0.14, s);
+        t.pelvisRx = lerpNumber(Math.PI * 2 - 0.12, Math.PI * 2, s);
       }
-      t.lHipRx = -0.95;
-      t.lKneeRx = 1.65;
-      t.rHipRx = -0.95;
-      t.rKneeRx = 1.65;
-      t.torsoRx = 0.38;
-      t.chestRx = 0.25;
-      t.lShoulderRx = -0.95;
-      t.lElbowRx = -1.35;
+
+      // Tight knee/hip/arm tuck around center of mass (pelvisPivot at y~0.64m)
+      t.lHipRx = -1.18;
+      t.lKneeRx = 1.92;
+      t.lAnkleRx = 0.28;
+      t.rHipRx = -1.12;
+      t.rKneeRx = 1.88;
+      t.rAnkleRx = 0.28;
+      t.torsoRx = 0.46;
+      t.chestRx = 0.28;
+      t.headRx = 0.35;
+      t.lShoulderRx = -1.05;
+      t.lElbowRx = -1.42;
       t.rShoulderRx = -0.95;
       t.rElbowRx = -1.35;
-      t.cloakUpperRx = 0.68;
-      t.cloakLowerRx = 0.45;
-      return 34;
+      t.cloakUpperRx = 0.72;
+      t.cloakLowerRx = 0.52;
+      return 40;
     }
 
-    // 3. DRAWING SWORD FROM BACK SCABBARD
+    // 3. NATURAL HUMAN JUMP: TAKEOFF -> AIRBORNE (ASCENT / APEX / DESCENT) -> LANDING ABSORPTION
+    if (combat.jumpState === 'takeoff') {
+      const s = smoothstep(0, 1, combat.jumpProgress);
+      t.rigY = -0.16 * s;
+      t.torsoRx = 0.22 * s;
+      t.chestRx = 0.12 * s;
+      t.lHipRx = -0.44 * s;
+      t.lKneeRx = 0.12 + 0.66 * s;
+      t.lAnkleRx = -0.28 * s;
+      t.rHipRx = -0.38 * s;
+      t.rKneeRx = 0.12 + 0.58 * s;
+      t.rAnkleRx = -0.24 * s;
+      // Arms draw slightly back before thrusting upward on launch
+      t.lShoulderRx = 0.52 * s;
+      t.lElbowRx = -0.48;
+      t.lShoulderRz = 0.26;
+      t.rShoulderRx = showInHand ? -0.22 : 0.45 * s;
+      t.rElbowRx = -0.58;
+      t.rShoulderRz = -0.28;
+      t.cloakUpperRx = 0.24;
+      return 38;
+    }
+
+    if (combat.jumpState === 'airborne' && state !== 'hurt') {
+      const vy = combat.verticalVelocity;
+      const moveFactor = clampNumber(horizontalSpeed / 5.5, 0, 1);
+
+      if (vy > 1.3) {
+        // Ascent: natural lead-knee drive, trail leg slightly back, arms lifted for upward momentum
+        const climb = clampNumber((vy - 1.3) / 4.8, 0, 1);
+        t.torsoRx = 0.1 + 0.1 * moveFactor;
+        t.chestRx = -0.06 * climb;
+        t.headRx = -0.05;
+        t.lHipRx = lerpNumber(-0.42, -0.62, climb);
+        t.lKneeRx = lerpNumber(0.74, 0.98, climb);
+        t.lAnkleRx = 0.14;
+        t.rHipRx = lerpNumber(-0.14, 0.26, climb);
+        t.rKneeRx = lerpNumber(0.44, 0.32, climb);
+        t.rAnkleRx = 0.22;
+        t.lShoulderRx = lerpNumber(-0.62, -1.02, climb);
+        t.lShoulderRz = 0.42;
+        t.lElbowRx = -0.62;
+        t.rShoulderRx = showInHand ? -0.48 : lerpNumber(-0.45, -0.78, climb);
+        t.rShoulderRz = -0.38;
+        t.rElbowRx = -0.68;
+        t.cloakUpperRx = 0.48 + 0.18 * moveFactor;
+        t.cloakLowerRx = 0.34;
+      } else if (vy < -1.3) {
+        // Descent / Landing Preparation: legs extend downward slightly with bent shock-absorbing knees & raised arms
+        const fall = clampNumber((-vy - 1.3) / 5.5, 0, 1);
+        t.torsoRx = 0.22 * fall + 0.08 * moveFactor;
+        t.chestRx = 0.08 * fall;
+        t.headRx = 0.12 * fall;
+        t.lHipRx = lerpNumber(-0.32, -0.24, fall);
+        t.lKneeRx = lerpNumber(0.62, 0.38, fall);
+        t.lAnkleRx = lerpNumber(0.05, 0.18, fall);
+        t.rHipRx = lerpNumber(-0.2, -0.14, fall);
+        t.rKneeRx = lerpNumber(0.5, 0.32, fall);
+        t.rAnkleRx = lerpNumber(0.05, 0.16, fall);
+        t.lShoulderRx = -0.42;
+        t.lShoulderRz = 0.56 + 0.14 * fall;
+        t.lElbowRx = -0.52;
+        t.rShoulderRx = showInHand ? -0.38 : -0.36;
+        t.rShoulderRz = -0.52 - 0.12 * fall;
+        t.rElbowRx = -0.58;
+        t.cloakUpperRx = 0.72 + 0.25 * fall;
+        t.cloakLowerRx = 0.58;
+      } else {
+        // Apex hang-time poise
+        t.torsoRx = 0.12;
+        t.lHipRx = -0.46;
+        t.lKneeRx = 0.82;
+        t.rHipRx = -0.18;
+        t.rKneeRx = 0.54;
+        t.lShoulderRx = -0.58;
+        t.lShoulderRz = 0.52;
+        t.lElbowRx = -0.58;
+        t.rShoulderRx = showInHand ? -0.44 : -0.48;
+        t.rShoulderRz = -0.44;
+        t.rElbowRx = -0.62;
+        t.cloakUpperRx = 0.52;
+        t.cloakLowerRx = 0.36;
+      }
+
+      if (showInHand) {
+        t.swordRx = Math.PI * 0.36;
+        t.swordRy = 0.16;
+        t.swordRz = -0.18;
+      }
+      return 24;
+    }
+
+    if (combat.jumpState === 'landing' && state !== 'hurt') {
+      const absorb = Math.sin(combat.landingProgress * Math.PI);
+      t.rigY = -0.20 * absorb;
+      t.torsoRx = 0.28 * absorb + (showInHand ? 0.06 : 0);
+      t.chestRx = 0.14 * absorb;
+      t.headRx = -0.08 * absorb;
+      t.lHipRx = -0.52 * absorb;
+      t.lKneeRx = 0.14 + 0.92 * absorb;
+      t.lAnkleRx = -0.34 * absorb;
+      t.rHipRx = -0.44 * absorb;
+      t.rKneeRx = 0.14 + 0.84 * absorb;
+      t.rAnkleRx = -0.30 * absorb;
+      t.lShoulderRx = -0.25 * absorb;
+      t.lShoulderRz = 0.24 + 0.42 * absorb;
+      t.lElbowRx = -0.75 * absorb - 0.22;
+      t.rShoulderRx = showInHand ? -0.46 : -0.22 * absorb;
+      t.rShoulderRz = -0.28 - 0.36 * absorb;
+      t.rElbowRx = showInHand ? -0.78 : -0.72 * absorb - 0.22;
+      t.cloakUpperRx = 0.32 + 0.28 * absorb;
+      t.cloakLowerRx = 0.22 + 0.2 * absorb;
+      if (showInHand) {
+        t.swordRx = Math.PI * 0.34;
+        t.swordRy = 0.16;
+        t.swordRz = -0.18;
+      }
+      return 32;
+    }
+
+    // 4. DRAWING SWORD FROM BACK SCABBARD
     if (state === 'drawing') {
       const p = combat.drawProgress;
       if (p < 0.48) {
@@ -707,10 +1119,10 @@ export class WarriorModel {
       t.lKneeRx = 0.35;
       t.rHipRx = 0.14;
       t.rKneeRx = 0.26;
-      return 26;
+      return 28;
     }
 
-    // 4. SHEATHING SWORD BACK TO SCABBARD
+    // 5. SHEATHING SWORD BACK TO SCABBARD
     if (state === 'sheathing') {
       const p = combat.sheatheProgress;
       if (p < 0.6) {
@@ -730,10 +1142,10 @@ export class WarriorModel {
       }
       t.lShoulderRx = 0.05;
       t.lElbowRx = -0.25;
-      return 18;
+      return 20;
     }
 
-    // 5. RITUAL INTERACTING (kneel / channel energy toward altar)
+    // 6. INTERACTING
     if (state === 'interacting') {
       const p = combat.interactProgress;
       const reach = Math.sin(p * Math.PI);
@@ -749,32 +1161,32 @@ export class WarriorModel {
       t.lElbowRx = -0.35;
       t.rShoulderRx = showInHand ? -0.35 : -0.65 * reach;
       t.rElbowRx = -0.55;
-      return 14;
+      return 16;
     }
 
-    // 6. HURT STAGGER
+    // 7. HURT STAGGER
     if (state === 'hurt') {
       const flinch = Math.sin(combat.hurtProgress * Math.PI);
-      t.rigY = -0.07 * flinch;
-      t.torsoRx = -0.36 * flinch;
-      t.chestRx = -0.22 * flinch;
-      t.torsoRy = 0.26 * flinch;
-      t.headRx = -0.38 * flinch;
-      t.lShoulderRx = -0.42 * flinch;
-      t.lShoulderRz = 0.62 * flinch + 0.16;
-      t.lElbowRx = -0.75 * flinch;
-      t.rShoulderRx = -0.28 * flinch;
-      t.rShoulderRz = -0.58 * flinch - 0.18;
-      t.rElbowRx = -0.68 * flinch;
-      t.lHipRx = -0.24 * flinch;
-      t.lKneeRx = 0.45 * flinch;
+      t.rigY = -0.08 * flinch;
+      t.torsoRx = -0.38 * flinch;
+      t.chestRx = -0.24 * flinch;
+      t.torsoRy = 0.28 * flinch;
+      t.headRx = -0.4 * flinch;
+      t.lShoulderRx = -0.44 * flinch;
+      t.lShoulderRz = 0.64 * flinch + 0.16;
+      t.lElbowRx = -0.78 * flinch;
+      t.rShoulderRx = -0.3 * flinch;
+      t.rShoulderRz = -0.6 * flinch - 0.18;
+      t.rElbowRx = -0.7 * flinch;
+      t.lHipRx = -0.26 * flinch;
+      t.lKneeRx = 0.48 * flinch;
       t.rHipRx = 0.24 * flinch;
-      t.rKneeRx = 0.35 * flinch;
-      t.cloakUpperRx = 0.42 * flinch + 0.16;
-      return 28;
+      t.rKneeRx = 0.36 * flinch;
+      t.cloakUpperRx = 0.44 * flinch + 0.16;
+      return 30;
     }
 
-    // 7. SWORD COMBO 1-3 + HEAVY CLEAVE (with shoulder/elbow/wrist/torso/knee coordination)
+    // 8. SWORD COMBO 1-3 + HEAVY CLEAVE
     if (
       state === 'attack_light_1' ||
       state === 'attack_light_2' ||
@@ -782,18 +1194,18 @@ export class WarriorModel {
       state === 'attack_heavy'
     ) {
       this.applySwordAttackTarget(state, combat.attackProgress);
-      return 30;
+      return 34;
     }
 
-    // 8. RECOVERING (smooth weight settle after dodge or attack follow-through)
+    // 9. RECOVERING (smooth weight settle after dodge or attack follow-through)
     if (state === 'recovering') {
       const settle = 1 - smoothstep(0, 1, combat.recoverProgress);
-      t.rigY = -0.08 * settle;
-      t.torsoRx = 0.16 * settle + (showInHand ? 0.08 : 0);
-      t.lHipRx = -0.22 * settle;
-      t.lKneeRx = 0.42 * settle + 0.12;
+      t.rigY = -0.09 * settle;
+      t.torsoRx = 0.18 * settle + (showInHand ? 0.08 : 0);
+      t.lHipRx = -0.24 * settle;
+      t.lKneeRx = 0.46 * settle + 0.12;
       t.rHipRx = 0.18 * settle;
-      t.rKneeRx = 0.36 * settle + 0.12;
+      t.rKneeRx = 0.38 * settle + 0.12;
       if (showInHand) {
         t.lShoulderRx = -0.34;
         t.lElbowRx = -0.82;
@@ -805,86 +1217,439 @@ export class WarriorModel {
         t.swordRy = 0.16;
         t.swordRz = -0.18;
       }
-      return 14;
+      return 18;
     }
 
-    // 9. LOCOMOTION (Walk vs Run) + TURN BANKING + STOP SETTLE + BREATHING IDLE
-    const walkBlend = clampNumber(horizontalSpeed / 4.8, 0, 1);
-    const runBlend = clampNumber((horizontalSpeed - 4.6) / 2.8, 0, 1);
-    if (walkBlend > 0.03) {
-      this.gaitPhase += dt * (2.6 + horizontalSpeed * 1.95);
+    // 9b. SHIELD DEFENSE GUARD STANCE (braced forward shield facing camera direction)
+    if (state === 'blocking') {
+      const braceWalk = clampNumber(horizontalSpeed / 3.2, 0, 1);
+      if (braceWalk > 0.04) {
+        this.gaitPhase += dt * (2.6 + horizontalSpeed * 1.9);
+      }
+      const sinGait = Math.sin(this.gaitPhase);
+      const impactKick = Math.sin(combat.blockImpactProgress * Math.PI);
+      const breath = Math.sin(elapsedTime * 2.2) * 0.025;
+
+      t.rigY = -0.1 - impactKick * 0.05;
+      t.torsoRx = 0.15 - impactKick * 0.16;
+      t.torsoRy = 0.24;
+      t.chestRx = 0.08 + breath;
+      t.chestRy = 0.16;
+      t.headRx = -0.06;
+      t.headRy = -0.22;
+
+      // Braced athletic stance (left leg planted forward, right leg anchoring behind)
+      t.lHipRx = -0.32 + sinGait * 0.34 * braceWalk;
+      t.lKneeRx = 0.56 + Math.max(0, -sinGait) * 0.3 * braceWalk;
+      t.lAnkleRx = -0.18;
+      t.rHipRx = 0.24 - sinGait * 0.34 * braceWalk;
+      t.rKneeRx = 0.42 + Math.max(0, sinGait) * 0.3 * braceWalk;
+      t.rAnkleRx = -0.12;
+
+      // Left arm raises shield squarely across chest/front (+Z)
+      t.lShoulderRx = -0.98 + impactKick * 0.24 + breath;
+      t.lShoulderRy = 0.88 - impactKick * 0.18;
+      t.lShoulderRz = 0.06;
+      t.lElbowRx = -1.26;
+      t.lWristRx = 0.06;
+      t.lWristRy = 0.24;
+      t.lWristRz = -0.08;
+      t.shieldRx = 0.12;
+      t.shieldRy = -0.36;
+      t.shieldRz = 0.14;
+
+      // Right arm holds greatsword guarded or poised at side
+      t.rShoulderRx = showInHand ? -0.48 : -0.18;
+      t.rShoulderRz = -0.32;
+      t.rElbowRx = showInHand ? -0.82 : -0.45;
+      t.rWristRx = 0.22;
+      if (showInHand) {
+        t.swordRx = Math.PI * 0.36;
+        t.swordRy = 0.2;
+        t.swordRz = -0.18;
+      }
+      t.cloakUpperRx = 0.24 + braceWalk * 0.18;
+      t.cloakLowerRx = 0.16;
+      return 28;
     }
 
-    const strideAmp = lerpNumber(0.56, 0.88, runBlend) * walkBlend;
+    // 9c. SECRET 20s IDLE CAMERA INTERACTION POSES (exclusive to player warrior)
+    if (
+      idlePose?.active &&
+      idlePose.stage !== 'approach' &&
+      idlePose.stage !== 'walk_to_pebble' &&
+      idlePose.stage !== 'return_to_origin'
+    ) {
+      return this.applySecretIdleTargetPose(idlePose, elapsedTime);
+    }
+
+    // 10. LOCOMOTION (Walk vs Run) + NATURAL TURN LEAD + STOP SETTLE + BREATHING IDLE
+    const walkBlend = clampNumber(horizontalSpeed / 4.4, 0, 1);
+    const runBlend = clampNumber((horizontalSpeed - 4.4) / 2.8, 0, 1);
+    if (walkBlend > 0.04) {
+      this.gaitPhase += dt * (2.9 + horizontalSpeed * 2.05);
+    }
+
+    const strideAmp = lerpNumber(0.64, 1.02, runBlend) * walkBlend;
     const sinGait = Math.sin(this.gaitPhase);
     const cosGait = Math.cos(this.gaitPhase);
 
-    // Leg articulation: hip swings, knee bends strongly when leg passes forward/up
+    // Distinct knee flex & heel-toe ankle roll
     const lLegSwing = sinGait * strideAmp;
     const rLegSwing = -sinGait * strideAmp;
-    const lKneeFlex = (0.14 + Math.max(0, -cosGait) * lerpNumber(0.62, 0.96, runBlend)) * walkBlend;
-    const rKneeFlex = (0.14 + Math.max(0, cosGait) * lerpNumber(0.62, 0.96, runBlend)) * walkBlend;
+    const lKneeFlex = (0.16 + Math.max(0, -cosGait) * lerpNumber(0.72, 1.12, runBlend)) * walkBlend;
+    const rKneeFlex = (0.16 + Math.max(0, cosGait) * lerpNumber(0.72, 1.12, runBlend)) * walkBlend;
 
-    // Idle visible breathing & grounded weight shift
+    // Visible breathing & grounded stance weight shift in Idle
     const idleFactor = 1 - walkBlend;
     const breathWave = Math.sin(elapsedTime * 2.15);
-    const shiftWave = Math.sin(elapsedTime * 0.95);
-    const stopDip = this.stopSettleTimer > 0 ? Math.sin((this.stopSettleTimer / 0.24) * Math.PI) * 0.065 : 0;
+    const shiftWave = Math.sin(elapsedTime * 0.92);
+    const stopDip =
+      this.stopSettleTimer > 0
+        ? Math.sin((this.stopSettleTimer / 0.26) * Math.PI) * 0.095
+        : 0;
 
-    t.lHipRx = lLegSwing + idleFactor * (-0.08 + shiftWave * 0.04);
-    t.rHipRx = rLegSwing + idleFactor * (0.08 - shiftWave * 0.04);
-    t.lHipRz = idleFactor * -0.05;
-    t.rHipRz = idleFactor * 0.05;
-    t.lKneeRx = 0.12 * idleFactor + lKneeFlex + stopDip * 2.5;
-    t.rKneeRx = 0.12 * idleFactor + rKneeFlex + stopDip * 2.5;
-    t.lAnkleRx = -lKneeFlex * 0.45 - 0.05;
-    t.rAnkleRx = -rKneeFlex * 0.45 - 0.05;
+    t.lHipRx = lLegSwing + idleFactor * (-0.11 + shiftWave * 0.055);
+    t.rHipRx = rLegSwing + idleFactor * (0.11 - shiftWave * 0.055);
+    t.lHipRz = idleFactor * -0.06;
+    t.rHipRz = idleFactor * 0.06;
+    t.lKneeRx = 0.14 * idleFactor + lKneeFlex + stopDip * 2.8;
+    t.rKneeRx = 0.14 * idleFactor + rKneeFlex + stopDip * 2.8;
+    t.lAnkleRx = -lKneeFlex * 0.45 - 0.06;
+    t.rAnkleRx = -rKneeFlex * 0.45 - 0.06;
 
-    // Vertical bob + sprint forward lean + turn banking
-    const strideBob = Math.abs(sinGait) * lerpNumber(0.055, 0.095, runBlend) * walkBlend;
-    t.rigY = strideBob - stopDip - idleFactor * 0.015;
-    t.rigRz = clampNumber(-turnRate * 0.065 * walkBlend, -0.24, 0.24);
-    t.pelvisRz = shiftWave * 0.045 * idleFactor + cosGait * 0.05 * walkBlend;
-    t.pelvisRy = cosGait * 0.08 * walkBlend;
+    // Natural stride vertical bob + stop inertia + torso-led turn (not plank-leaning rigRz!)
+    const strideBob = Math.abs(sinGait) * lerpNumber(0.068, 0.115, runBlend) * walkBlend;
+    const turnLead = clampNumber(turnRate * 0.048, -0.34, 0.34);
+    t.rigY = strideBob - stopDip - idleFactor * 0.018;
+    t.rigRz = clampNumber(-turnRate * 0.024 * walkBlend, -0.09, 0.09);
+    t.pelvisRz = shiftWave * 0.055 * idleFactor + cosGait * 0.065 * walkBlend - turnLead * 0.28;
+    t.pelvisRy = cosGait * 0.11 * walkBlend + turnLead * 0.35;
 
-    // Breathing chest heave + shoulder rise (clearly visible in Idle & Walk)
-    t.chestY = 0.24 + (breathWave * 0.014 + 0.012) * idleFactor;
-    t.chestRx = breathWave * 0.045 * idleFactor + lerpNumber(0.05, 0.16, runBlend) * walkBlend;
-    t.torsoRx = lerpNumber(0.09, 0.26, runBlend) * walkBlend + stopDip * 0.8 + (showInHand ? 0.07 : 0);
-    t.torsoRy = (showInHand ? 0.24 * idleFactor : 0) + cosGait * 0.09 * walkBlend;
-    t.chestRy = cosGait * 0.08 * walkBlend;
+    // Visible chest rise/fall in Idle & athletic sprint lean
+    t.chestY = 0.24 + (breathWave * 0.024 + 0.016) * idleFactor;
+    t.chestRx = breathWave * 0.072 * idleFactor + lerpNumber(0.06, 0.2, runBlend) * walkBlend;
+    t.torsoRx =
+      lerpNumber(0.11, 0.31, runBlend) * walkBlend +
+      stopDip * 1.15 +
+      (showInHand ? 0.08 : 0);
+    t.torsoRy =
+      (showInHand ? 0.22 * idleFactor : 0) +
+      cosGait * 0.13 * walkBlend +
+      turnLead * 0.68;
+    t.chestRy = cosGait * 0.11 * walkBlend + turnLead * 0.42;
 
-    // Subtle idle look around / sprint head stabilization
-    t.headRx = -0.08 * runBlend - breathWave * 0.03 * idleFactor;
-    t.headRy = Math.sin(elapsedTime * 0.72) * 0.11 * idleFactor - t.rigRz * 0.7;
+    // Head leads turns subtly and scans naturally in Idle (or watches camera during secret approach)
+    if (
+      idlePose?.active &&
+      (idlePose.stage === 'approach' ||
+        idlePose.stage === 'walk_to_pebble' ||
+        idlePose.stage === 'return_to_origin')
+    ) {
+      t.headRx =
+        idlePose.stage === 'walk_to_pebble'
+          ? 0.34
+          : idlePose.stage === 'return_to_origin'
+            ? 0.04
+            : idlePose.headLookPitch;
+      t.headRy = idlePose.stage === 'return_to_origin' ? 0 : idlePose.headLookYaw;
+      t.headRz = idlePose.stage === 'approach' ? 0.08 : 0;
+    } else {
+      t.headRx = -0.1 * runBlend - breathWave * 0.045 * idleFactor;
+      t.headRy = Math.sin(elapsedTime * 0.72) * 0.14 * idleFactor + turnLead * 0.75;
+    }
 
     if (showInHand) {
-      // Combat-ready Dark-Fantasy guard: sword held low-right & angled safely outward
-      t.lShoulderRx = -0.34 - sinGait * 0.48 * walkBlend + breathWave * 0.04 * idleFactor;
-      t.lShoulderRz = 0.24 + breathWave * 0.03 * idleFactor;
-      t.lElbowRx = lerpNumber(-0.78, -1.05, runBlend) - Math.max(0, sinGait) * 0.25 * walkBlend;
-      t.rShoulderRx = -0.44 + sinGait * 0.3 * walkBlend + breathWave * 0.04 * idleFactor;
-      t.rShoulderRz = -0.34 - breathWave * 0.03 * idleFactor;
-      t.rElbowRx = lerpNumber(-0.68, -0.92, runBlend);
+      t.lShoulderRx = -0.36 - sinGait * 0.56 * walkBlend + breathWave * 0.055 * idleFactor;
+      t.lShoulderRz = 0.26 + breathWave * 0.04 * idleFactor;
+      t.lElbowRx = lerpNumber(-0.78, -1.1, runBlend) - Math.max(0, sinGait) * 0.3 * walkBlend;
+      t.rShoulderRx = -0.44 + sinGait * 0.36 * walkBlend + breathWave * 0.05 * idleFactor;
+      t.rShoulderRz = -0.36 - breathWave * 0.04 * idleFactor;
+      t.rElbowRx = lerpNumber(-0.68, -0.95, runBlend);
       t.rWristRx = 0.18;
       t.swordRx = Math.PI * 0.34;
       t.swordRy = 0.16;
       t.swordRz = -0.18;
     } else {
-      const armSwing = sinGait * lerpNumber(0.62, 0.98, runBlend) * walkBlend;
-      t.lShoulderRx = -armSwing + breathWave * 0.035 * idleFactor;
-      t.rShoulderRx = armSwing + breathWave * 0.035 * idleFactor;
-      t.lShoulderRz = 0.16 + breathWave * 0.03 * idleFactor;
-      t.rShoulderRz = -0.16 - breathWave * 0.03 * idleFactor;
-      t.lElbowRx = -0.22 - Math.max(0, armSwing) * 0.55 - 0.35 * runBlend;
-      t.rElbowRx = -0.22 - Math.max(0, -armSwing) * 0.55 - 0.35 * runBlend;
+      const armSwing = sinGait * lerpNumber(0.72, 1.12, runBlend) * walkBlend;
+      t.lShoulderRx = -armSwing + breathWave * 0.05 * idleFactor;
+      t.rShoulderRx = armSwing + breathWave * 0.05 * idleFactor;
+      t.lShoulderRz = 0.18 + breathWave * 0.04 * idleFactor;
+      t.rShoulderRz = -0.18 - breathWave * 0.04 * idleFactor;
+      t.lElbowRx = -0.24 - Math.max(0, armSwing) * 0.62 - 0.42 * runBlend;
+      t.rElbowRx = -0.24 - Math.max(0, -armSwing) * 0.62 - 0.42 * runBlend;
     }
 
-    // Two-piece Cloak flutter
-    t.cloakUpperRx = 0.14 + lerpNumber(0.24, 0.58, runBlend) * walkBlend + Math.sin(elapsedTime * 3.8) * 0.045;
-    t.cloakLowerRx = 0.08 + lerpNumber(0.18, 0.42, runBlend) * walkBlend + Math.cos(elapsedTime * 5.2) * 0.07;
+    t.cloakUpperRx =
+      0.16 + lerpNumber(0.28, 0.68, runBlend) * walkBlend + Math.sin(elapsedTime * 3.8) * 0.055;
+    t.cloakLowerRx =
+      0.1 + lerpNumber(0.22, 0.48, runBlend) * walkBlend + Math.cos(elapsedTime * 5.2) * 0.085;
 
-    return 12;
+    // High cyclic blend rate during locomotion so stride & knee lift are never damped away!
+    return walkBlend > 0.08 ? 28 : 15;
+  }
+
+  private applySecretIdleTargetPose(idle: IdlePoseState, elapsedTime: number): number {
+    const t = this.targetPose;
+    const p = idle.stageProgress;
+    const s = smoothstep(0, 1, p);
+
+    switch (idle.stage) {
+      case 'notice': {
+        const tilt = Math.sin(p * Math.PI) * 0.32;
+        t.torsoRx = -0.06 * s;
+        t.chestRx = -0.04 * s;
+        t.headRx = idle.headLookPitch;
+        t.headRy = idle.headLookYaw;
+        t.headRz = tilt;
+        t.rShoulderRx = -0.28 * s;
+        t.rElbowRx = -0.62 * s;
+        t.lShoulderRz = 0.22;
+        return 14;
+      }
+
+      case 'gauge_height': {
+        t.headRx = lerpNumber(idle.headLookPitch, -0.64, s);
+        t.headRy = idle.headLookYaw;
+        t.headRz = Math.sin(p * Math.PI) * 0.22;
+        t.torsoRx = -0.12 * s;
+        t.lShoulderRx = -0.2;
+        t.rShoulderRx = -0.35;
+        t.rElbowRx = -0.75;
+        return 14;
+      }
+
+      case 'jump_crouch': {
+        t.rigY = -0.2 * s;
+        t.torsoRx = 0.28 * s;
+        t.headRx = -0.52;
+        t.lHipRx = -0.52 * s;
+        t.lKneeRx = 0.14 + 0.85 * s;
+        t.lAnkleRx = -0.32 * s;
+        t.rHipRx = -0.46 * s;
+        t.rKneeRx = 0.14 + 0.78 * s;
+        t.rAnkleRx = -0.28 * s;
+        t.lShoulderRx = 0.52 * s;
+        t.rShoulderRx = 0.45 * s;
+        return 34;
+      }
+
+      case 'jump_airborne': {
+        const climb = clampNumber((idle.verticalVelocity + 2.0) / 7.5, 0, 1);
+        t.headRx = idle.headLookPitch;
+        t.headRy = idle.headLookYaw;
+        t.torsoRx = -0.1 * climb;
+        t.lHipRx = -0.42;
+        t.lKneeRx = 0.88;
+        t.rHipRx = 0.18;
+        t.rKneeRx = 0.44;
+        // Aim right arm dynamically toward actual 3D camera elevation!
+        t.rShoulderRx = clampNumber(idle.armReachPitch, -2.9, -1.1);
+        t.rShoulderRy = clampNumber(idle.armReachYaw, -0.55, 0.55);
+        t.rShoulderRz = -0.1;
+        t.rElbowRx = -0.08;
+        t.lShoulderRx = -1.75;
+        t.lShoulderRz = 0.34;
+        t.lElbowRx = -0.45;
+        t.cloakUpperRx = 0.48;
+        return 30;
+      }
+
+      case 'jump_land_miss': {
+        const absorb = Math.sin(p * Math.PI);
+        t.rigY = -0.18 * absorb;
+        t.torsoRx = 0.22 * absorb;
+        t.headRx = lerpNumber(-0.32, idle.headLookPitch, s);
+        t.headRy = idle.headLookYaw;
+        t.headRz = 0.16 * (1 - absorb);
+        t.lHipRx = -0.44 * absorb;
+        t.lKneeRx = 0.14 + 0.82 * absorb;
+        t.rHipRx = -0.42 * absorb;
+        t.rKneeRx = 0.14 + 0.78 * absorb;
+        t.lShoulderRz = 0.32;
+        t.rShoulderRz = -0.32;
+        return 24;
+      }
+
+      case 'reach_grab': {
+        t.torsoRx = 0.1 * s;
+        t.headRx = idle.headLookPitch * 0.8;
+        t.headRy = idle.headLookYaw * 0.7;
+        t.headRz = 0.1 * s;
+        t.rShoulderRx = lerpNumber(-0.35, idle.armReachPitch, s);
+        t.rShoulderRy = lerpNumber(0, idle.armReachYaw, s);
+        t.rShoulderRz = -0.08;
+        t.rElbowRx = lerpNumber(-0.55, -0.14, s);
+        t.lShoulderRx = lerpNumber(-0.2, Math.max(-1.6, idle.armReachPitch * 0.62), s);
+        t.lShoulderRz = 0.26;
+        t.lElbowRx = -0.72;
+        return 22;
+      }
+
+      case 'inspect_lens': {
+        const rock = Math.sin(p * Math.PI * 2);
+        t.torsoRx = 0.12;
+        t.torsoRy = rock * 0.12;
+        t.headRx = idle.headLookPitch * 0.75 + Math.cos(p * Math.PI * 2) * 0.06;
+        t.headRy = idle.headLookYaw * 0.6 + rock * 0.18;
+        t.headRz = rock * 0.24;
+        t.rShoulderRx = idle.armReachPitch;
+        t.rShoulderRy = idle.armReachYaw;
+        t.rElbowRx = -0.22;
+        t.rWristRy = rock * 0.45;
+        t.rWristRz = rock * 0.28;
+        t.lShoulderRx = -0.92;
+        t.lShoulderRz = 0.22;
+        t.lElbowRx = -0.65;
+        return 18;
+      }
+
+      case 'wave': {
+        const waveOsc = Math.sin(p * Math.PI * 5.0);
+        t.torsoRx = 0.06;
+        t.torsoRy = -0.12;
+        t.headRx = idle.headLookPitch * 0.7;
+        t.headRy = idle.headLookYaw * 0.5;
+        t.headRz = -0.14;
+        // Steady right hand near camera while waving left gauntlet cheerfully at lens!
+        t.rShoulderRx = idle.armReachPitch * 0.92;
+        t.rShoulderRy = idle.armReachYaw;
+        t.rElbowRx = -0.32;
+        t.lShoulderRx = -2.18;
+        t.lShoulderRz = 0.62 + waveOsc * 0.36;
+        t.lElbowRx = -0.78 + waveOsc * 0.22;
+        t.lWristRx = waveOsc * 0.28;
+        return 24;
+      }
+
+      case 'punch_windup': {
+        t.rigY = -0.08 * s;
+        t.torsoRx = -0.1 * s;
+        t.torsoRy = lerpNumber(0, -0.58, s);
+        t.chestRy = lerpNumber(0, -0.34, s);
+        t.headRx = idle.headLookPitch * 0.6;
+        t.headRy = 0.38 * s;
+        t.rShoulderRx = lerpNumber(idle.armReachPitch * 0.7, 0.52, s);
+        t.rShoulderRz = -0.42;
+        t.rElbowRx = lerpNumber(-0.35, -1.52, s);
+        t.lShoulderRx = -0.75;
+        t.lElbowRx = -0.68;
+        t.lHipRx = -0.24 * s;
+        t.lKneeRx = 0.38 * s + 0.1;
+        t.rHipRx = 0.22 * s;
+        t.rKneeRx = 0.26 * s + 0.1;
+        return 28;
+      }
+
+      case 'punch_strike': {
+        const snap = smoothstep(0, 0.3, p);
+        const hold = 1 - smoothstep(0.65, 1.0, p) * 0.32;
+        t.rigY = -0.06 * snap;
+        t.torsoRx = 0.24 * snap;
+        t.torsoRy = lerpNumber(-0.58, 0.45, snap);
+        t.chestRy = lerpNumber(-0.34, 0.28, snap);
+        t.headRx = idle.headLookPitch * 0.6;
+        t.headRy = lerpNumber(0.38, -0.18, snap);
+        t.rShoulderRx = lerpNumber(0.52, idle.armReachPitch * hold, snap);
+        t.rShoulderRy = lerpNumber(0, idle.armReachYaw, snap);
+        t.rShoulderRz = -0.06;
+        t.rElbowRx = lerpNumber(-1.52, -0.06, snap);
+        t.lShoulderRx = 0.26 * snap;
+        t.lElbowRx = -0.72;
+        t.lHipRx = -0.36 * snap;
+        t.lKneeRx = 0.52 * snap + 0.1;
+        t.rHipRx = 0.28 * snap;
+        return 42;
+      }
+
+      case 'scan_pebble': {
+        if (p < 0.35) {
+          t.headRx = -0.68;
+          t.headRz = 0.22;
+        } else {
+          const scan = Math.sin(((p - 0.35) / 0.65) * Math.PI * 2.2);
+          t.torsoRx = 0.16;
+          t.headRx = 0.42;
+          t.headRy = scan * 0.65;
+          t.rShoulderRx = -0.22;
+          t.rElbowRx = -0.45;
+        }
+        return 14;
+      }
+
+      case 'crouch_pickup': {
+        const crouch = p < 0.55 ? smoothstep(0, 0.55, p) : 1 - smoothstep(0.65, 1.0, p);
+        t.rigY = -0.44 * crouch;
+        t.torsoRx = 0.68 * crouch;
+        t.chestRx = 0.24 * crouch;
+        t.headRx = 0.28 * crouch;
+        t.lHipRx = -1.08 * crouch;
+        t.lKneeRx = 0.14 + 1.72 * crouch;
+        t.lAnkleRx = -0.34 * crouch;
+        t.rHipRx = -0.72 * crouch;
+        t.rKneeRx = 0.14 + 1.48 * crouch;
+        t.rAnkleRx = -0.28 * crouch;
+        t.rShoulderRx = -1.28 * crouch;
+        t.rElbowRx = -0.24;
+        t.lShoulderRx = -0.35 * crouch;
+        t.lElbowRx = -0.65 * crouch;
+        return 20;
+      }
+
+      case 'aim_pebble': {
+        t.torsoRx = -0.1 * s;
+        t.torsoRy = -0.48 * s;
+        t.chestRy = -0.26 * s;
+        t.headRx = idle.headLookPitch;
+        t.headRy = 0.36 * s;
+        t.rShoulderRx = lerpNumber(-0.35, -2.18, s);
+        t.rShoulderRz = -0.34;
+        t.rElbowRx = lerpNumber(-0.4, -1.25, s);
+        t.lShoulderRx = -1.28 * s;
+        t.lShoulderRz = 0.22;
+        t.lElbowRx = -0.18;
+        t.lHipRx = -0.18 * s;
+        t.lKneeRx = 0.28 * s + 0.08;
+        t.rHipRx = 0.16 * s;
+        return 20;
+      }
+
+      case 'throw_pebble': {
+        const whip = smoothstep(0, 0.45, p);
+        t.torsoRx = lerpNumber(-0.1, 0.26, whip);
+        t.torsoRy = lerpNumber(-0.48, 0.54, whip);
+        t.chestRy = lerpNumber(-0.26, 0.32, whip);
+        t.headRx = idle.headLookPitch * 0.85;
+        t.headRy = lerpNumber(0.36, -0.22, whip);
+        t.rShoulderRx = lerpNumber(-2.18, -0.22, whip);
+        t.rShoulderRz = -0.14;
+        t.rElbowRx = lerpNumber(-1.25, -0.16, whip);
+        t.lShoulderRx = lerpNumber(-1.28, 0.24, whip);
+        t.lElbowRx = -0.58;
+        t.lHipRx = lerpNumber(-0.18, 0.22, whip);
+        t.rHipRx = lerpNumber(0.16, -0.32, whip);
+        t.rKneeRx = 0.42 * whip + 0.08;
+        return 38;
+      }
+
+      case 'pebble_flight':
+      case 'pebble_settled': {
+        t.torsoRx = 0.1;
+        t.headRx = idle.headLookPitch * (idle.stage === 'pebble_flight' ? 0.9 : 0.4);
+        t.headRy = Math.sin(elapsedTime * 2.5) * 0.06;
+        t.rShoulderRx = -0.35;
+        t.rElbowRx = -0.38;
+        return 14;
+      }
+
+      case 'camera_return': {
+        t.headRx = lerpNumber(idle.headLookPitch * 0.4, 0, s);
+        return 10;
+      }
+
+      default:
+        return 14;
+    }
   }
 
   private applySwordAttackTarget(
@@ -895,7 +1660,6 @@ export class WarriorModel {
     t.rigY = -0.06;
 
     if (state === 'attack_light_1') {
-      // Diagonal forehand cleave (high right -> low left) with lunge step
       const windup = smoothstep(0, 0.28, p);
       const slash = smoothstep(0.28, 0.72, p);
       const follow = smoothstep(0.72, 1.0, p);
@@ -930,7 +1694,6 @@ export class WarriorModel {
       t.swordRz = -0.25;
       t.cloakUpperRx = 0.36 + slash * 0.24;
     } else if (state === 'attack_light_2') {
-      // Reverse backhand rising cleave (low left -> high right)
       const windup = smoothstep(0, 0.24, p);
       const slash = smoothstep(0.24, 0.74, p);
 
@@ -958,7 +1721,6 @@ export class WarriorModel {
       t.swordRz = 0.28;
       t.cloakUpperRx = 0.45;
     } else if (state === 'attack_light_3') {
-      // Finisher: committed spinning horizontal wide cleave!
       const windup = smoothstep(0, 0.26, p);
       const spin = smoothstep(0.26, 0.78, p);
       t.rigY = -0.09;
@@ -983,7 +1745,6 @@ export class WarriorModel {
       t.cloakUpperRx = 0.72;
       t.cloakLowerRx = 0.48;
     } else {
-      // Heavy Overhead Cleave: double-handed lift -> crushing vertical slam
       const windup = smoothstep(0, 0.42, p);
       const slam = smoothstep(0.42, 0.78, p);
       if (p < 0.42) {
@@ -1027,11 +1788,11 @@ export class WarriorModel {
     this.torsoPivot.rotation.set(p.torsoRx, p.torsoRy, p.torsoRz);
     this.chestPivot.position.y = p.chestY;
     this.chestPivot.rotation.set(p.chestRx, p.chestRy, 0);
-    this.headPivot.rotation.set(p.headRx, p.headRy, 0);
+    this.headPivot.rotation.set(p.headRx, p.headRy, p.headRz);
 
     this.leftShoulderPivot.rotation.set(p.lShoulderRx, p.lShoulderRy, p.lShoulderRz);
     this.leftElbowPivot.rotation.set(p.lElbowRx, 0, 0);
-    this.leftWristPivot.rotation.set(p.lWristRx, 0, 0);
+    this.leftWristPivot.rotation.set(p.lWristRx, p.lWristRy, p.lWristRz);
 
     this.rightShoulderPivot.rotation.set(p.rShoulderRx, p.rShoulderRy, p.rShoulderRz);
     this.rightElbowPivot.rotation.set(p.rElbowRx, 0, 0);
@@ -1046,6 +1807,7 @@ export class WarriorModel {
     this.rightAnklePivot.rotation.set(p.rAnkleRx, 0, 0);
 
     this.handSwordGroup.rotation.set(p.swordRx, p.swordRy, p.swordRz);
+    this.shieldGroup.rotation.set(p.shieldRx, p.shieldRy, p.shieldRz);
 
     this.cloakUpperPivot.rotation.x = p.cloakUpperRx;
     this.cloakLowerPivot.rotation.x = p.cloakLowerRx;

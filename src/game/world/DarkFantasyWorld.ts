@@ -85,6 +85,29 @@ export class DarkFantasyWorld {
   private ashPositions!: Float32Array;
   private ashSeeds!: Float32Array;
   private eclipseHaloMesh!: THREE.Mesh;
+  private sanctumVorgrathSigilMat: THREE.MeshStandardMaterial | null = null;
+  private sanctumCoreMat: THREE.MeshStandardMaterial | null = null;
+  private sanctumGateSealMat: THREE.MeshBasicMaterial | null = null;
+  private sanctumVorgrathCrestRing: THREE.Mesh | null = null;
+  private pantheonVeilAura2: THREE.Mesh | null = null;
+  private pantheonVeilAura3: THREE.Mesh | null = null;
+
+  private readonly camoTrees: Array<{
+    group: THREE.Group;
+    baseY: number;
+    phase: number;
+    tiltDirX: number;
+    tiltDirZ: number;
+  }> = [];
+  private readonly mistPlanes: Array<{
+    mesh: THREE.Mesh;
+    baseX: number;
+    baseZ: number;
+    phase: number;
+  }> = [];
+  private groundCrackGroup: THREE.Group | null = null;
+  private groundCrackMat: THREE.MeshStandardMaterial | null = null;
+  private currentCrackIntensity = 0;
 
   constructor(textures: ProceduralTextureSet) {
     this.group.name = 'DarkFantasyWorld';
@@ -161,8 +184,10 @@ export class DarkFantasyWorld {
     this.buildSpawnPlaza(stoneMat, darkSlateMat, ironMat, emberMat);
     this.buildRuinsAndArches(stoneMat, darkSlateMat, ironMat, emberMat);
     this.buildForestClearing(textures, forestBarkMat, mossCanopyMat);
+    this.buildClearingCamouflageAndAtmosphere(textures, forestBarkMat, mossCanopyMat, deadWoodMat);
     this.buildBarricadeTrees(forestBarkMat, mossCanopyMat);
-    this.buildSanctumLandmark(stoneMat, darkSlateMat, ironMat, emberMat, eclipseRingMat);
+    this.buildSanctumLandmark(stoneMat, darkSlateMat, ironMat, emberMat, eclipseRingMat, forestBarkMat);
+    this.buildPantheonRidgeMonoliths(stoneMat, darkSlateMat);
     this.buildDeadTrees(deadWoodMat);
     this.buildPerimeterRocks(darkSlateMat);
     this.buildAshParticles(textures);
@@ -182,7 +207,7 @@ export class DarkFantasyWorld {
   }
 
   private buildSkyDome(): void {
-    const skyGeo = new THREE.SphereGeometry(165, 32, 20);
+    const skyGeo = new THREE.SphereGeometry(240, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -653,7 +678,11 @@ export class DarkFantasyWorld {
   }
 
   /**
-   * Builds the tall gothic cathedral ruin silhouette landmark visible from spawn ("Santuário do Eclipse").
+   * Builds the monumental end-of-map gothic sanctuary ("Santuário dos Sem-Deus") at (0, -54):
+   * - Stepped broken staircase, fallen fluted columns, two shattered guardian statues
+   * - Encroaching twisted roots piercing stone masonry & battle scars
+   * - Sealed Abyssal Gate with rune barrier blocking unfinished outer regions
+   * - 3 Pantheon Crest Steles (Vorgrath + 2 undefined Pantheon entity reliefs)
    */
   private buildSanctumLandmark(
     stoneMat: THREE.Material,
@@ -661,113 +690,393 @@ export class DarkFantasyWorld {
     ironMat: THREE.Material,
     emberMat: THREE.Material,
     eclipseRingMat: THREE.Material,
+    forestBarkMat: THREE.Material,
   ): void {
     const lx = GAME_CONFIG.landmark.x;
     const lz = GAME_CONFIG.landmark.z;
     const baseY = terrainHeightAt(lx, lz);
 
     const sanctum = new THREE.Group();
-    sanctum.name = 'SanctumOfTheEclipse';
+    sanctum.name = 'SanctuaryOfTheGodless';
     sanctum.position.set(lx, baseY, lz);
 
-    // Stepped stone foundation platform
-    const step1Geo = new THREE.BoxGeometry(12.5, 0.45, 9.5);
-    const step2Geo = new THREE.BoxGeometry(10.5, 0.45, 7.6);
-    this.geometries.push(step1Geo, step2Geo);
+    // 1. Monumental Stepped Stone Platform + Southern Approach Staircase
+    const step1Geo = new THREE.BoxGeometry(14.5, 0.48, 11.2);
+    const step2Geo = new THREE.BoxGeometry(11.8, 0.48, 8.6);
+    const stairGeo = new THREE.BoxGeometry(7.2, 0.24, 1.35);
+    this.geometries.push(step1Geo, step2Geo, stairGeo);
 
     const step1 = new THREE.Mesh(step1Geo, darkSlateMat);
-    step1.position.y = 0.18;
+    step1.position.y = 0.2;
     step1.receiveShadow = true;
 
     const step2 = new THREE.Mesh(step2Geo, stoneMat);
-    step2.position.y = 0.6;
+    step2.position.y = 0.62;
     step2.receiveShadow = true;
     sanctum.add(step1, step2);
 
-    // Twin towering gothic buttress spires flanking the sanctuary altar
-    const towerGeo = new THREE.BoxGeometry(2.1, 9.6, 2.1);
-    const spireRoofGeo = new THREE.ConeGeometry(1.55, 4.4, 4);
-    this.geometries.push(towerGeo, spireRoofGeo);
+    for (let st = 0; st < 4; st++) {
+      const stair = new THREE.Mesh(stairGeo, st % 2 === 0 ? stoneMat : darkSlateMat);
+      stair.position.set((st === 2 ? -0.18 : 0), 0.1 + st * 0.17, 6.8 - st * 0.92);
+      stair.rotation.z = st === 1 ? -0.015 : st === 3 ? 0.012 : 0;
+      stair.castShadow = true;
+      stair.receiveShadow = true;
+      sanctum.add(stair);
+    }
+
+    // 2. Twin Towering Gothic Buttress Spires + Broken Approach Columns
+    const towerGeo = new THREE.BoxGeometry(2.2, 10.2, 2.2);
+    const spireRoofGeo = new THREE.ConeGeometry(1.65, 4.8, 4);
+    const columnGeo = new THREE.CylinderGeometry(0.42, 0.48, 4.4, 10);
+    const drumGeo = new THREE.CylinderGeometry(0.44, 0.45, 1.3, 10);
+    this.geometries.push(towerGeo, spireRoofGeo, columnGeo, drumGeo);
 
     for (const side of [-1, 1]) {
-      const tx = side * 3.9;
+      const tx = side * 4.15;
       const tower = new THREE.Mesh(towerGeo, stoneMat);
-      tower.position.set(tx, 5.4, 0);
+      tower.position.set(tx, 5.6, 0.2);
       tower.castShadow = true;
       tower.receiveShadow = true;
 
       const spire = new THREE.Mesh(spireRoofGeo, darkSlateMat);
-      spire.position.set(tx, 12.3, 0);
+      spire.position.set(tx, 12.9, 0.2);
       spire.rotation.y = Math.PI / 4;
       spire.castShadow = true;
 
-      sanctum.add(tower, spire);
+      // Cracked approach columns + fallen stone drums on stairs
+      const col = new THREE.Mesh(columnGeo, stoneMat);
+      col.position.set(side * 4.7, 2.6, 5.4);
+      col.rotation.z = side * 0.04;
+      col.castShadow = true;
+      col.receiveShadow = true;
+
+      const fallenDrum = new THREE.Mesh(drumGeo, darkSlateMat);
+      fallenDrum.position.set(side * 3.1, 0.42, 7.6);
+      fallenDrum.rotation.set(Math.PI * 0.48, side * 0.65, 0.18);
+      fallenDrum.castShadow = true;
+
+      sanctum.add(tower, spire, col, fallenDrum);
       this.obstacles.push({
         kind: 'box',
         id: `sanctum-tower-${side > 0 ? 'r' : 'l'}`,
         x: lx + tx,
-        z: lz,
-        halfWidth: 1.15,
-        halfDepth: 1.15,
+        z: lz + 0.2,
+        halfWidth: 1.2,
+        halfDepth: 1.2,
+      });
+      this.obstacles.push({
+        kind: 'circle',
+        id: `sanctum-col-${side > 0 ? 'r' : 'l'}`,
+        x: lx + side * 4.7,
+        z: lz + 5.4,
+        radius: 0.72,
       });
     }
 
-    // Back apse wall & central broken gable
-    const apseGeo = new THREE.BoxGeometry(6.4, 7.2, 1.3);
-    const gableGeo = new THREE.ConeGeometry(3.8, 4.6, 4);
-    this.geometries.push(apseGeo, gableGeo);
+    // 3. Two Shattered Guardian Statues flanking the Sanctum Terrace
+    const plinthGeo = new THREE.BoxGeometry(1.45, 0.9, 1.45);
+    const statueTorsoGeo = new THREE.CylinderGeometry(0.44, 0.56, 1.75, 7);
+    const shieldGeo = new THREE.BoxGeometry(0.76, 1.18, 0.18);
+    this.geometries.push(plinthGeo, statueTorsoGeo, shieldGeo);
 
-    const apse = new THREE.Mesh(apseGeo, darkSlateMat);
-    apse.position.set(0, 4.2, -2.5);
-    apse.castShadow = true;
-    apse.receiveShadow = true;
+    for (const side of [-1, 1]) {
+      const sx = side * 6.45;
+      const sz = 3.85;
+      const plinth = new THREE.Mesh(plinthGeo, darkSlateMat);
+      plinth.position.set(sx, 0.52, sz);
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+
+      const torso = new THREE.Mesh(statueTorsoGeo, stoneMat);
+      torso.position.set(sx, 1.75, sz);
+      torso.rotation.set(0.14, -side * 0.45, side * 0.22);
+      torso.castShadow = true;
+
+      const brokenShield = new THREE.Mesh(shieldGeo, darkSlateMat);
+      brokenShield.position.set(sx - side * 0.35, 1.5, sz + 0.4);
+      brokenShield.rotation.set(-0.2, -side * 0.4, side * 0.3);
+      brokenShield.castShadow = true;
+
+      sanctum.add(plinth, torso, brokenShield);
+      this.obstacles.push({
+        kind: 'circle',
+        id: `sanctum-statue-${side > 0 ? 'r' : 'l'}`,
+        x: lx + sx,
+        z: lz + sz,
+        radius: 0.95,
+      });
+    }
+
+    // 4. Back Apse Archway + Sealed Abyssal Gate + Battle-Scarred Gable
+    const apsePillarGeo = new THREE.BoxGeometry(1.45, 7.6, 1.45);
+    const lintelGeo = new THREE.BoxGeometry(6.8, 1.3, 1.55);
+    const gableGeo = new THREE.ConeGeometry(4.1, 4.9, 4);
+    const gateSealGeo = new THREE.PlaneGeometry(4.5, 5.9);
+    const ironBarGeo = new THREE.CylinderGeometry(0.06, 0.06, 5.9, 6);
+    this.geometries.push(apsePillarGeo, lintelGeo, gableGeo, gateSealGeo, ironBarGeo);
+
+    for (const side of [-1, 1]) {
+      const ap = new THREE.Mesh(apsePillarGeo, darkSlateMat);
+      ap.position.set(side * 2.65, 4.35, -2.55);
+      ap.castShadow = true;
+      ap.receiveShadow = true;
+      sanctum.add(ap);
+    }
+
+    const lintel = new THREE.Mesh(lintelGeo, stoneMat);
+    lintel.position.set(0, 8.2, -2.55);
+    lintel.castShadow = true;
 
     const gable = new THREE.Mesh(gableGeo, stoneMat);
-    gable.position.set(0, 10.0, -2.5);
+    gable.position.set(0, 10.6, -2.55);
     gable.rotation.y = Math.PI / 4;
     gable.castShadow = true;
-    sanctum.add(apse, gable);
+    sanctum.add(lintel, gable);
+
+    this.sanctumGateSealMat = new THREE.MeshBasicMaterial({
+      color: 0x6b2016,
+      transparent: true,
+      opacity: 0.38,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.materials.push(this.sanctumGateSealMat);
+
+    const gateBarrier = new THREE.Mesh(gateSealGeo, this.sanctumGateSealMat);
+    gateBarrier.position.set(0, 3.85, -2.55);
+    sanctum.add(gateBarrier);
+
+    for (let b = -2; b <= 2; b++) {
+      const bar = new THREE.Mesh(ironBarGeo, ironMat);
+      bar.position.set(b * 0.85, 3.85, -2.42);
+      bar.castShadow = true;
+      sanctum.add(bar);
+    }
 
     this.obstacles.push({
       kind: 'box',
-      id: 'sanctum-apse-wall',
+      id: 'sanctum-sealed-gate',
       x: lx,
-      z: lz - 2.5,
-      halfWidth: 3.3,
-      halfDepth: 0.85,
+      z: lz - 2.55,
+      halfWidth: 3.5,
+      halfDepth: 0.9,
     });
 
-    // Central Eclipse Sigil Ring suspended above the altar
-    const haloGeo = new THREE.TorusGeometry(1.65, 0.14, 12, 36);
-    const innerRingGeo = new THREE.TorusGeometry(1.12, 0.06, 8, 28);
-    const altarBaseGeo = new THREE.CylinderGeometry(0.95, 1.25, 1.1, 8);
-    const altarCoreGeo = new THREE.OctahedronGeometry(0.38, 0);
-    this.geometries.push(haloGeo, innerRingGeo, altarBaseGeo, altarCoreGeo);
+    // 5. Encroaching Twisted Dead Roots piercing the Sanctuary masonry
+    for (let r = 0; r < 5; r++) {
+      const side = r % 2 === 0 ? -1 : 1;
+      const rCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * (4.8 + r * 0.6), 0.1, -3.4 + r * 1.4),
+        new THREE.Vector3(side * (3.6 + (r % 2) * 0.5), 1.8 + r * 0.35, -1.6 + r * 0.8),
+        new THREE.Vector3(side * 2.4, 3.4 + r * 0.4, -2.3),
+      ]);
+      const rGeo = new THREE.TubeGeometry(rCurve, 10, 0.18 - r * 0.015, 6, false);
+      this.geometries.push(rGeo);
+      const rMesh = new THREE.Mesh(rGeo, forestBarkMat);
+      rMesh.castShadow = true;
+      sanctum.add(rMesh);
+    }
+
+    // 6. Central Pantheon Altar & Three Crest Steles (Vorgrath + 2 Undefined Thrones)
+    const haloGeo = new THREE.TorusGeometry(1.72, 0.14, 12, 36);
+    const innerRingGeo = new THREE.TorusGeometry(1.16, 0.06, 8, 28);
+    const altarBaseGeo = new THREE.CylinderGeometry(1.0, 1.32, 1.15, 8);
+    const altarCoreGeo = new THREE.OctahedronGeometry(0.4, 0);
+    const steleGeo = new THREE.BoxGeometry(1.15, 2.55, 0.46);
+    const sigilDiscGeo = new THREE.TorusGeometry(0.32, 0.06, 8, 20);
+    this.geometries.push(haloGeo, innerRingGeo, altarBaseGeo, altarCoreGeo, steleGeo, sigilDiscGeo);
 
     this.eclipseHaloMesh = new THREE.Mesh(haloGeo, eclipseRingMat);
-    this.eclipseHaloMesh.position.set(0, 6.4, -1.1);
+    this.eclipseHaloMesh.position.set(0, 6.9, -1.1);
 
     const innerRing = new THREE.Mesh(innerRingGeo, ironMat);
-    innerRing.position.set(0, 6.4, -1.1);
+    innerRing.position.set(0, 6.9, -1.1);
+
+    this.sanctumCoreMat = (emberMat as THREE.MeshStandardMaterial).clone();
+    this.materials.push(this.sanctumCoreMat);
 
     const altarBase = new THREE.Mesh(altarBaseGeo, darkSlateMat);
-    altarBase.position.set(0, 1.35, 0.4);
+    altarBase.position.set(0, 1.42, 0.55);
     altarBase.castShadow = true;
 
-    const altarCore = new THREE.Mesh(altarCoreGeo, emberMat);
-    altarCore.position.set(0, 2.25, 0.4);
+    const altarCore = new THREE.Mesh(altarCoreGeo, this.sanctumCoreMat);
+    altarCore.position.set(0, 2.38, 0.55);
 
     sanctum.add(this.eclipseHaloMesh, innerRing, altarBase, altarCore);
+
+    this.sanctumVorgrathSigilMat = new THREE.MeshStandardMaterial({
+      color: 0x3b2a26,
+      emissive: 0x8f2214,
+      emissiveIntensity: 0.45,
+      roughness: 0.35,
+      metalness: 0.5,
+    });
+    const dormantCrestMat = new THREE.MeshStandardMaterial({
+      color: 0x2a2d36,
+      emissive: 0x202530,
+      emissiveIntensity: 0.15,
+      roughness: 0.72,
+      metalness: 0.25,
+    });
+    this.materials.push(this.sanctumVorgrathSigilMat, dormantCrestMat);
+
+    const stelePositions: Array<[number, number, number, boolean]> = [
+      [-2.15, -0.75, 0.28, true],  // Vorgrath Crest Stele
+      [0.0, -1.25, 0, false],      // Undefined Pantheon Entity II
+      [2.15, -0.75, -0.28, false], // Undefined Pantheon Entity III
+    ];
+    for (const [sx, sz, rotY, isVorgrath] of stelePositions) {
+      const stele = new THREE.Mesh(steleGeo, darkSlateMat);
+      stele.position.set(sx, 2.05, sz);
+      stele.rotation.y = rotY;
+      stele.castShadow = true;
+
+      const sigilRing = new THREE.Mesh(
+        sigilDiscGeo,
+        isVorgrath ? this.sanctumVorgrathSigilMat : dormantCrestMat,
+      );
+      sigilRing.position.set(sx, 2.48, sz + 0.25);
+      sigilRing.rotation.y = rotY;
+      if (isVorgrath) {
+        this.sanctumVorgrathCrestRing = sigilRing;
+      }
+      sanctum.add(stele, sigilRing);
+    }
 
     this.obstacles.push({
       kind: 'circle',
       id: 'sanctum-altar',
       x: lx,
-      z: lz + 0.4,
-      radius: 1.25,
+      z: lz + 0.55,
+      radius: 1.35,
     });
 
     this.group.add(sanctum);
+  }
+
+  /**
+   * Builds two distant veiled Pantheon monolith thrones perched on the northern ridge beyond
+   * the Sanctum (used strictly as unawakened, undefined Pantheon slots during the post-victory vision).
+   */
+  private buildPantheonRidgeMonoliths(stoneMat: THREE.Material, darkSlateMat: THREE.Material): void {
+    const throneBaseGeo = new THREE.BoxGeometry(3.8, 2.2, 3.4);
+    const monolithTorsoGeo = new THREE.CylinderGeometry(1.15, 1.65, 5.4, 7);
+    const hoodGeo = new THREE.ConeGeometry(1.45, 2.6, 6);
+    const auraGeo = new THREE.RingGeometry(2.1, 2.55, 28);
+    this.geometries.push(throneBaseGeo, monolithTorsoGeo, hoodGeo, auraGeo);
+
+    const veilAuraMat = new THREE.MeshBasicMaterial({
+      color: 0x4b5c78,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.materials.push(veilAuraMat);
+
+    const placements: Array<{ x: number; z: number; rotY: number; slot: 2 | 3 }> = [
+      { x: -11.5, z: -68.5, rotY: 0.34, slot: 2 },
+      { x: 11.5, z: -68.5, rotY: -0.34, slot: 3 },
+    ];
+
+    for (const pl of placements) {
+      const y = terrainHeightAt(pl.x, pl.z);
+      const g = new THREE.Group();
+      g.name = `PantheonVeiledMonolith${pl.slot}`;
+      g.position.set(pl.x, y, pl.z);
+      g.rotation.y = pl.rotY;
+
+      const plinth = new THREE.Mesh(throneBaseGeo, darkSlateMat);
+      plinth.position.y = 1.05;
+      plinth.castShadow = true;
+
+      const body = new THREE.Mesh(monolithTorsoGeo, stoneMat);
+      body.position.y = 4.65;
+      body.castShadow = true;
+
+      const cowl = new THREE.Mesh(hoodGeo, darkSlateMat);
+      cowl.position.set(0, 8.2, 0.25);
+      cowl.rotation.x = 0.22;
+      cowl.castShadow = true;
+
+      const aura = new THREE.Mesh(auraGeo, veilAuraMat);
+      aura.rotation.x = -Math.PI / 2;
+      aura.position.y = 2.22;
+
+      if (pl.slot === 2) {
+        this.pantheonVeilAura2 = aura;
+      } else {
+        this.pantheonVeilAura3 = aura;
+      }
+
+      g.add(plinth, body, cowl, aura);
+      this.group.add(g);
+    }
+  }
+
+  updateSanctumState(vorgrathDefeated: boolean, elapsedTime: number): void {
+    const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 2.8);
+    if (this.sanctumVorgrathSigilMat) {
+      if (vorgrathDefeated) {
+        this.sanctumVorgrathSigilMat.color.setHex(0xffe19c);
+        this.sanctumVorgrathSigilMat.emissive.setHex(0xe88a2e);
+        this.sanctumVorgrathSigilMat.emissiveIntensity = 2.1 + pulse * 0.7;
+      } else {
+        this.sanctumVorgrathSigilMat.color.setHex(0x3b2a26);
+        this.sanctumVorgrathSigilMat.emissive.setHex(0x7d1c12);
+        this.sanctumVorgrathSigilMat.emissiveIntensity = 0.4 + pulse * 0.2;
+      }
+    }
+    if (this.sanctumVorgrathCrestRing) {
+      this.sanctumVorgrathCrestRing.rotation.z = vorgrathDefeated ? elapsedTime * 0.55 : 0;
+    }
+    if (this.sanctumCoreMat) {
+      this.sanctumCoreMat.emissive.setHex(vorgrathDefeated ? 0xffae42 : 0xd94826);
+      this.sanctumCoreMat.emissiveIntensity = (vorgrathDefeated ? 3.0 : 1.7) + pulse * 0.55;
+    }
+    if (this.sanctumGateSealMat) {
+      this.sanctumGateSealMat.color.setHex(vorgrathDefeated ? 0xc27b2b : 0x6b2016);
+      this.sanctumGateSealMat.opacity = vorgrathDefeated ? 0.28 + pulse * 0.14 : 0.42 + pulse * 0.1;
+    }
+    if (this.pantheonVeilAura2) {
+      this.pantheonVeilAura2.rotation.z = elapsedTime * 0.22;
+    }
+    if (this.pantheonVeilAura3) {
+      this.pantheonVeilAura3.rotation.z = -elapsedTime * 0.22;
+    }
+  }
+
+  getSanctumInteractionInfo(
+    playerX: number,
+    playerZ: number,
+    vorgrathDefeated: boolean,
+  ): {
+    inRange: boolean;
+    promptText: string;
+    title: string;
+    statusLabel: string;
+    body: string;
+  } {
+    const dist = Math.hypot(playerX - GAME_CONFIG.landmark.x, playerZ - (GAME_CONFIG.landmark.z + 1.4));
+    const inRange = dist <= 5.4;
+    if (vorgrathDefeated) {
+      return {
+        inRange,
+        promptText: '[E] Examinar Santuário dos Sem-Deus',
+        title: GAME_CONFIG.landmark.name,
+        statusLabel: 'SELO I DESPERTADO — VORGRATH CAÍDO',
+        body:
+          'O brasão de Vorgrath, O Deus Enraizado, arde em brasa dourada sobre a estela esquerda. As duas estelas restantes do Panteão ainda aguardam entidades não definidas, e o Portão Abissal além do altar permanece selado até que os próximos domínios sejam forjados.',
+      };
+    }
+    return {
+      inRange,
+      promptText: '[E] Examinar Selo do Santuário',
+      title: GAME_CONFIG.landmark.name,
+      statusLabel: 'PORTÃO ABISSAL SELADO',
+      body:
+        'As três estelas do Panteão jazem frias diante do Portão Abissal selado. Apenas quando o primeiro Guardião da Floresta Sombria tombar na clareira ao sul seu brasão responderá ao chamado do Eclipse.',
+    };
   }
 
   private buildForestClearing(
@@ -1123,6 +1432,191 @@ export class DarkFantasyWorld {
       );
       bt.group.visible = !bossDefeated || localP === 0;
     }
+
+    // Camouflaged clearing trees recede outward into the undergrowth once Vorgrath awakens
+    const retreatP = bossDefeated ? 0 : Math.max(0, Math.min(1, fallProgress * 1.15));
+    const retreatSmooth = retreatP * retreatP * (3 - 2 * retreatP);
+    for (let i = 0; i < this.camoTrees.length; i++) {
+      const ct = this.camoTrees[i];
+      ct.group.visible = !bossDefeated && retreatSmooth < 0.98;
+      ct.group.position.y = ct.baseY - retreatSmooth * 4.4;
+      ct.group.rotation.x = ct.tiltDirX * retreatSmooth * 0.9;
+      ct.group.rotation.z = ct.tiltDirZ * retreatSmooth * 0.9;
+    }
+  }
+
+  private buildClearingCamouflageAndAtmosphere(
+    textures: ProceduralTextureSet,
+    forestBarkMat: THREE.Material,
+    mossCanopyMat: THREE.Material,
+    deadWoodMat: THREE.Material,
+  ): void {
+    const ax = GAME_CONFIG.boss.arenaX;
+    const az = GAME_CONFIG.boss.arenaZ;
+
+    // 1. Camouflaged ordinary small trees (same bark & canopy aesthetic as Vorgrath's sapling)
+    const camoTrunkCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0.04, 1.0, -0.02),
+      new THREE.Vector3(-0.04, 2.0, 0.03),
+      new THREE.Vector3(0.02, 2.85, 0),
+    ]);
+    const camoTrunkGeo = new THREE.TubeGeometry(camoTrunkCurve, 10, 0.145, 7, false);
+    const camoBranchGeo = new THREE.CylinderGeometry(0.035, 0.06, 0.92, 6);
+    const camoCrownGeo = new THREE.DodecahedronGeometry(0.68, 0);
+    this.geometries.push(camoTrunkGeo, camoBranchGeo, camoCrownGeo);
+
+    const camoPlacements: Array<[number, number, number, number]> = [
+      [-7.8, -20.2, 0.96, 0.4],
+      [8.2, -21.0, 1.05, 1.9],
+      [-9.6, -27.4, 0.92, 2.7],
+      [9.4, -28.8, 1.08, 4.1],
+      [-6.8, -33.6, 1.0, 5.2],
+      [7.4, -33.2, 0.94, 1.1],
+    ];
+
+    for (const [cx, cz, scale, rotY] of camoPlacements) {
+      const cy = terrainHeightAt(cx, cz) - 0.06;
+      const g = new THREE.Group();
+      g.position.set(cx, cy, cz);
+      g.rotation.y = rotY;
+      g.scale.setScalar(scale);
+
+      const trunk = new THREE.Mesh(camoTrunkGeo, forestBarkMat);
+      trunk.castShadow = true;
+      trunk.receiveShadow = true;
+
+      const b1 = new THREE.Mesh(camoBranchGeo, forestBarkMat);
+      b1.position.set(0.32, 2.08, 0.1);
+      b1.rotation.z = -0.68;
+      b1.castShadow = true;
+
+      const b2 = new THREE.Mesh(camoBranchGeo, forestBarkMat);
+      b2.position.set(-0.28, 1.82, -0.14);
+      b2.rotation.z = 0.72;
+      b2.castShadow = true;
+
+      const crownA = new THREE.Mesh(camoCrownGeo, mossCanopyMat);
+      crownA.position.set(0.04, 2.95, 0);
+      crownA.scale.set(1.22, 0.9, 1.14);
+      crownA.castShadow = true;
+
+      const crownB = new THREE.Mesh(camoCrownGeo, mossCanopyMat);
+      crownB.position.set(-0.42, 2.38, -0.2);
+      crownB.scale.set(0.84, 0.68, 0.84);
+      crownB.castShadow = true;
+
+      g.add(trunk, b1, b2, crownA, crownB);
+      this.group.add(g);
+
+      const dirX = cx - ax;
+      const dirZ = cz - az;
+      const len = Math.max(1, Math.hypot(dirX, dirZ));
+      this.camoTrees.push({
+        group: g,
+        baseY: cy,
+        phase: cx * 0.7 + cz * 0.4,
+        tiltDirX: dirZ / len,
+        tiltDirZ: -dirX / len,
+      });
+    }
+
+    // 2. Exposed gnarled surface roots framing the clearing perimeter
+    const borderRootCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.32, 0),
+      new THREE.Vector3(0.42, 0.18, 1.45),
+      new THREE.Vector3(-0.22, 0.05, 3.1),
+      new THREE.Vector3(0.18, -0.12, 4.4),
+    ]);
+    const borderRootGeo = new THREE.TubeGeometry(borderRootCurve, 12, 0.17, 6, false);
+    this.geometries.push(borderRootGeo);
+
+    const borderRootCount = 18;
+    const borderRoots = new THREE.InstancedMesh(borderRootGeo, deadWoodMat, borderRootCount);
+    borderRoots.castShadow = true;
+    borderRoots.receiveShadow = true;
+    const rDummy = new THREE.Object3D();
+    for (let i = 0; i < borderRootCount; i++) {
+      const a = (i / borderRootCount) * Math.PI * 2 + 0.18;
+      const dist = 14.2 + (i % 3) * 0.9;
+      const rx = ax + Math.cos(a) * dist;
+      const rz = az + Math.sin(a) * dist;
+      const ry = terrainHeightAt(rx, rz);
+      rDummy.position.set(rx, ry - 0.04, rz);
+      rDummy.rotation.set(0, Math.atan2(ax - rx, az - rz), 0);
+      const sc = 0.75 + (i % 4) * 0.16;
+      rDummy.scale.set(sc, sc * 0.85, sc);
+      rDummy.updateMatrix();
+      borderRoots.setMatrixAt(i, rDummy.matrix);
+    }
+    borderRoots.instanceMatrix.needsUpdate = true;
+    borderRoots.computeBoundingSphere();
+    this.group.add(borderRoots);
+
+    // 3. Low-lying clearing mist planes (subtle atmospheric readability)
+    const mistGeo = new THREE.PlaneGeometry(11.5, 11.5);
+    mistGeo.rotateX(-Math.PI / 2);
+    const mistMat = new THREE.MeshBasicMaterial({
+      map: textures.particleSoft,
+      color: 0x4b5c78,
+      transparent: true,
+      opacity: 0.075,
+      depthWrite: false,
+    });
+    this.geometries.push(mistGeo);
+    this.materials.push(mistMat);
+
+    const mistSpots: Array<[number, number, number]> = [
+      [ax - 5.4, az + 4.5, 0.0],
+      [ax + 5.8, az + 3.8, 1.4],
+      [ax - 4.2, az - 5.2, 2.8],
+      [ax + 4.8, az - 4.8, 4.1],
+      [ax, az - 1.2, 5.3],
+    ];
+    for (const [mx, mz, phase] of mistSpots) {
+      const my = terrainHeightAt(mx, mz) + 0.14;
+      const m = new THREE.Mesh(mistGeo, mistMat);
+      m.position.set(mx, my, mz);
+      this.group.add(m);
+      this.mistPlanes.push({ mesh: m, baseX: mx, baseZ: mz, phase });
+    }
+
+    // 4. Radiating ground crack decals at the clearing center (hidden until ground rupture)
+    this.groundCrackGroup = new THREE.Group();
+    this.groundCrackGroup.position.set(ax, terrainHeightAt(ax, az) + 0.03, az);
+    this.groundCrackGroup.visible = false;
+
+    const crackGeo = new THREE.BoxGeometry(0.16, 0.04, 5.4);
+    this.groundCrackMat = new THREE.MeshStandardMaterial({
+      color: 0x160c0a,
+      emissive: 0x8f2214,
+      emissiveIntensity: 0.45,
+      roughness: 0.9,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.85,
+    });
+    this.geometries.push(crackGeo);
+    this.materials.push(this.groundCrackMat);
+
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2 + (i % 2) * 0.14;
+      const crack = new THREE.Mesh(crackGeo, this.groundCrackMat);
+      crack.rotation.y = angle;
+      crack.position.set(Math.sin(angle) * 2.8, 0, Math.cos(angle) * 2.8);
+      crack.scale.set(1.0 + (i % 3) * 0.35, 1, 0.72 + (i % 3) * 0.25);
+      this.groundCrackGroup.add(crack);
+    }
+    this.group.add(this.groundCrackGroup);
+  }
+
+  updateGroundCracks(intensity: number, pulse = 0): void {
+    this.currentCrackIntensity = Math.max(0, Math.min(1, intensity));
+    if (!this.groundCrackGroup || !this.groundCrackMat) return;
+    this.groundCrackGroup.visible = this.currentCrackIntensity > 0.02;
+    if (!this.groundCrackGroup.visible) return;
+    this.groundCrackMat.opacity = 0.25 + this.currentCrackIntensity * 0.65;
+    this.groundCrackMat.emissiveIntensity = 0.2 + this.currentCrackIntensity * 0.55 + pulse * 0.45;
   }
 
   private buildDeadTrees(deadWoodMat: THREE.Material): void {
@@ -1396,8 +1890,23 @@ export class DarkFantasyWorld {
       t.flameMesh.scale.set(scale, 1.35 + wave * 0.5, scale);
     }
 
-    // Sway surrounding forest trees gently in breeze, and violently during Vorgrath's Cena 5 roar
+    // Sway surrounding forest trees & camouflaged clearing saplings gently in breeze, and strongly during roar
     this.updateTreeMatrices(elapsedTime, vegetationReaction);
+
+    const camoAmp = 0.014 + vegetationReaction * 0.085;
+    for (let i = 0; i < this.camoTrees.length; i++) {
+      const ct = this.camoTrees[i];
+      if (!ct.group.visible) continue;
+      if (ct.group.position.y >= ct.baseY - 0.12) {
+        ct.group.rotation.z = Math.sin(elapsedTime * 1.8 + ct.phase) * camoAmp;
+      }
+    }
+
+    for (let i = 0; i < this.mistPlanes.length; i++) {
+      const mp = this.mistPlanes[i];
+      mp.mesh.position.x = mp.baseX + Math.sin(elapsedTime * 0.18 + mp.phase) * 0.85;
+      mp.mesh.position.z = mp.baseZ + Math.cos(elapsedTime * 0.14 + mp.phase) * 0.65;
+    }
 
     if (this.eclipseHaloMesh) {
       this.eclipseHaloMesh.rotation.z = elapsedTime * 0.12;

@@ -1,19 +1,27 @@
 import { GAME_CONFIG, type WorldObstacle } from '../config';
-import { clampNumber, dampAngle, normalizeAngle, resolveCircleObstacles } from '../math';
+import {
+  clampNumber,
+  dampAngle,
+  lerpNumber,
+  normalizeAngle,
+  resolveCircleObstacles,
+  terrainHeightAt,
+} from '../math';
 
 export type BossPhase = 1 | 2 | 3;
 
 export type BossAttackId =
-  | 'root_slam'      // 1. Pancada de raiz (close)
+  | 'root_slam'      // 1. Pancada vertical de raiz (close)
   | 'colossal_sweep' // 2. Varredura colossal (close wide arc, no tracking once started)
   | 'double_crush'   // 3. Esmagamento duplo (close two-beat slam)
   | 'trunk_charge'   // 4. Investida de tronco (close->mid dash respecting collisions)
-  | 'root_grab'      // 5. Agarrão de raízes (close/mid snare hazard)
-  | 'root_lance'     // 6. Lança-raízes (ranged sequential ground spikes)
-  | 'thorn_rain'     // 7. Chuva de espinhos (ranged crown projectile volley)
-  | 'forest_prison'  // 8. Prisão da floresta (ranged multi-zone rings with safe gaps)
-  | 'root_wave'      // 9. Onda de raízes (ranged traveling ground crest)
-  | 'trunk_rain';    // 10. Chuva de troncos (phase 3 falling logs with ground telegraphs)
+  | 'root_grab'      // 5. Tentativa de agarrão com raízes (close/mid snare hazard)
+  | 'boulder_throw'  // 6. Arrancar pedra do solo e arremessar (all phases, parabolic physics)
+  | 'root_lance'     // 7. Lança-raízes (ranged sequential ground spikes)
+  | 'thorn_rain'     // 8. Disparo de espinhos (ranged crown projectile volley)
+  | 'forest_prison'  // 9. Prisão da floresta (ranged multi-zone rings with safe gaps)
+  | 'root_wave'      // 10. Onda de raízes (ranged traveling ground crest)
+  | 'trunk_rain';    // 11. Chuva de troncos (phase 3 falling logs with ground telegraphs)
 
 export const ALL_BOSS_ATTACKS: readonly BossAttackId[] = [
   'root_slam',
@@ -21,6 +29,7 @@ export const ALL_BOSS_ATTACKS: readonly BossAttackId[] = [
   'double_crush',
   'trunk_charge',
   'root_grab',
+  'boulder_throw',
   'root_lance',
   'thorn_rain',
   'forest_prison',
@@ -36,6 +45,32 @@ export type BossAiState =
   | 'recover'
   | 'phase_shift'
   | 'defeated';
+
+export type BoulderStage = 'inactive' | 'extracting' | 'lifting' | 'airborne' | 'impacted';
+
+export interface BossBoulder {
+  active: boolean;
+  stage: BoulderStage;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  extractX: number;
+  extractZ: number;
+  extractProgress: number;
+  targetX: number;
+  targetZ: number;
+  radius: number;
+  impactRadius: number;
+  damage: number;
+  hitPlayer: boolean;
+  impactTimer: number;
+  impactDuration: number;
+  rotX: number;
+  rotZ: number;
+}
 
 export interface BossGroundHazard {
   id: number;
@@ -146,6 +181,16 @@ export const BOSS_ATTACK_SPECS: Record<BossAttackId, BossAttackSpec> = {
     executeDuration: 0.45,
     recoverDuration: 0.88,
   },
+  boulder_throw: {
+    id: 'boulder_throw',
+    category: 'ranged',
+    minPhase: 1,
+    minRange: 4.8,
+    maxRange: 21.0,
+    telegraphDuration: 1.56,
+    executeDuration: 0.72,
+    recoverDuration: 1.08,
+  },
   root_lance: {
     id: 'root_lance',
     category: 'ranged',
@@ -203,6 +248,9 @@ export interface BossAiEvents {
   attackTelegraphStarted: BossAttackId | null;
   attackExecuted: BossAttackId | null;
   hazardErupted: BossGroundHazard['kind'] | null;
+  boulderExtracted: boolean;
+  boulderThrown: boolean;
+  boulderImpacted: { x: number; y: number; z: number } | null;
 }
 
 export interface BossPlayerHitResult {
@@ -211,7 +259,11 @@ export interface BossPlayerHitResult {
   knockbackZ: number;
   snareDuration: number;
   sourceAttack: BossAttackId | 'hazard';
+  originX: number;
+  originZ: number;
 }
+
+const BOULDER_GRAVITY = 19.2;
 
 export class VorgrathAIController {
   x = GAME_CONFIG.boss.arenaX;
@@ -237,6 +289,31 @@ export class VorgrathAIController {
   projectiles: BossProjectile[] = [];
   waves: BossWaveHazard[] = [];
 
+  // Single pooled reusable 3D boulder state (never accumulates instances across throws)
+  readonly boulder: BossBoulder = {
+    active: false,
+    stage: 'inactive',
+    x: 0,
+    y: -10,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    extractX: 0,
+    extractZ: 0,
+    extractProgress: 0,
+    targetX: 0,
+    targetZ: 0,
+    radius: 0.92,
+    impactRadius: 2.85,
+    damage: 25,
+    hitPlayer: false,
+    impactTimer: 0,
+    impactDuration: 0.55,
+    rotX: 0,
+    rotZ: 0,
+  };
+
   private nextEntityId = 1;
   private recentAttacks: BossAttackId[] = [];
   private attackRollCounter = 0;
@@ -247,16 +324,25 @@ export class VorgrathAIController {
   private lanceSpawnedCount = 0;
   private thornsFired = false;
   private waveFired = false;
+  private boulderExtractedThisCast = false;
+  private boulderReleasedThisCast = false;
+  private boulderImpactWindowDone = false;
   private pendingPhaseEvent: BossPhase | null = null;
+
+  private lastPlayerX = 0;
+  private lastPlayerZ = -14;
+  private playerVelX = 0;
+  private playerVelZ = 0;
+  private hasPlayerSample = false;
 
   get isDead(): boolean {
     return this.state === 'defeated' || this.hp <= 0;
   }
 
   get phaseLabel(): string {
-    if (this.phase === 1) return 'FASE I — O GUARDIÃO DESPERTO';
-    if (this.phase === 2) return 'FASE II — A FLORESTA FAMINTA';
-    return 'FASE III — O DEUS ENRAIZADO';
+    if (this.phase === 1) return 'FASE I — DESPERTAR';
+    if (this.phase === 2) return 'FASE II — FÚRIA DAS RAÍZES';
+    return 'FASE III — O INVENCÍVEL';
   }
 
   get phaseNormalizedSpeed(): number {
@@ -292,7 +378,27 @@ export class VorgrathAIController {
     this.recentAttacks = [];
     this.attackRollCounter = 0;
     this.pendingPhaseEvent = null;
+    this.hasPlayerSample = false;
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
+    this.resetBoulder();
     this.clearSwingFlags();
+  }
+
+  private resetBoulder(): void {
+    this.boulder.active = false;
+    this.boulder.stage = 'inactive';
+    this.boulder.x = 0;
+    this.boulder.y = -10;
+    this.boulder.z = 0;
+    this.boulder.vx = 0;
+    this.boulder.vy = 0;
+    this.boulder.vz = 0;
+    this.boulder.extractProgress = 0;
+    this.boulder.hitPlayer = false;
+    this.boulder.impactTimer = 0;
+    this.boulder.rotX = 0;
+    this.boulder.rotZ = 0;
   }
 
   activateCombat(): void {
@@ -316,9 +422,11 @@ export class VorgrathAIController {
     if (this.hp <= 0) {
       this.state = 'defeated';
       this.currentAttack = null;
+      this.stateTimer = 0;
       this.hazards = [];
       this.projectiles = [];
       this.waves = [];
+      this.resetBoulder();
       return { applied: true, killed: true, phaseTriggered: null };
     }
 
@@ -338,6 +446,9 @@ export class VorgrathAIController {
       this.stateTimer = 0;
       this.stateDuration = phaseTriggered === 3 ? 1.45 : 1.25;
       this.pendingPhaseEvent = phaseTriggered;
+      if (this.boulder.stage === 'extracting' || this.boulder.stage === 'lifting') {
+        this.resetBoulder();
+      }
       this.clearSwingFlags();
     }
 
@@ -356,7 +467,41 @@ export class VorgrathAIController {
     this.lockedTargetX = targetX;
     this.lockedTargetZ = targetZ;
     this.lockedFacingYaw = Math.atan2(targetX - this.x, targetZ - this.z);
+    this.yaw = this.lockedFacingYaw;
     this.clearSwingFlags();
+
+    if (attackId === 'boulder_throw') {
+      this.beginBoulderExtraction();
+    }
+  }
+
+  private beginBoulderExtraction(): void {
+    const fwdX = Math.sin(this.lockedFacingYaw);
+    const fwdZ = Math.cos(this.lockedFacingYaw);
+    const rightX = Math.cos(this.lockedFacingYaw);
+    const rightZ = -Math.sin(this.lockedFacingYaw);
+    const ex = this.x + fwdX * 2.55 + rightX * 1.15;
+    const ez = this.z + fwdZ * 2.55 + rightZ * 1.15;
+    const groundY = terrainHeightAt(ex, ez);
+
+    this.boulder.active = true;
+    this.boulder.stage = 'extracting';
+    this.boulder.extractX = ex;
+    this.boulder.extractZ = ez;
+    this.boulder.x = ex;
+    this.boulder.y = groundY - 0.95;
+    this.boulder.z = ez;
+    this.boulder.vx = 0;
+    this.boulder.vy = 0;
+    this.boulder.vz = 0;
+    this.boulder.extractProgress = 0;
+    this.boulder.radius = this.phase >= 3 ? 1.05 : 0.92;
+    this.boulder.impactRadius = this.phase >= 3 ? 3.2 : 2.85;
+    this.boulder.damage = this.phase === 1 ? 25 : this.phase === 2 ? 30 : 34;
+    this.boulder.hitPlayer = false;
+    this.boulder.impactTimer = 0;
+    this.boulder.rotX = 0;
+    this.boulder.rotZ = 0;
   }
 
   update(
@@ -370,16 +515,37 @@ export class VorgrathAIController {
       attackTelegraphStarted: null,
       attackExecuted: null,
       hazardErupted: null,
+      boulderExtracted: false,
+      boulderThrown: false,
+      boulderImpacted: null,
     };
     this.pendingPhaseEvent = null;
 
-    if (this.state === 'defeated' || this.state === 'buried') {
+    if (dt > 0.0001) {
+      if (this.hasPlayerSample) {
+        const rawVx = clampNumber((playerX - this.lastPlayerX) / dt, -14, 14);
+        const rawVz = clampNumber((playerZ - this.lastPlayerZ) / dt, -14, 14);
+        this.playerVelX = this.playerVelX * 0.55 + rawVx * 0.45;
+        this.playerVelZ = this.playerVelZ * 0.55 + rawVz * 0.45;
+      }
+      this.lastPlayerX = playerX;
+      this.lastPlayerZ = playerZ;
+      this.hasPlayerSample = true;
+    }
+
+    if (this.state === 'defeated') {
+      this.stateTimer += dt;
+      return events;
+    }
+
+    if (this.state === 'buried') {
       return events;
     }
 
     this.updateHazards(dt, events);
     this.updateProjectiles(dt);
     this.updateWaves(dt);
+    this.updateBoulder(dt, obstacles, events);
 
     const dx = playerX - this.x;
     const dz = playerZ - this.z;
@@ -393,7 +559,6 @@ export class VorgrathAIController {
         this.state = 'pursue';
         this.stateTimer = 0;
         this.decisionCooldown = 0.25;
-        // Phase shift signature roar hazard
         this.spawnGroundHazard({
           kind: 'slam_ring',
           x: this.x,
@@ -432,8 +597,53 @@ export class VorgrathAIController {
 
     if (this.state === 'telegraph') {
       this.stateTimer += dt;
-      // Rotate only during early telegraph so player can read & circle behind late telegraph!
-      if (this.telegraphProgress < 0.55) {
+      const p = this.telegraphProgress;
+
+      if (this.currentAttack === 'boulder_throw') {
+        // Early telegraph: track toward player while bending & digging, then lock facing before heave
+        if (p < 0.36) {
+          this.yaw = dampAngle(this.yaw, desiredYaw, 5.2, dt);
+          this.lockedFacingYaw = this.yaw;
+          const fwdX = Math.sin(this.lockedFacingYaw);
+          const fwdZ = Math.cos(this.lockedFacingYaw);
+          const rightX = Math.cos(this.lockedFacingYaw);
+          const rightZ = -Math.sin(this.lockedFacingYaw);
+          this.boulder.extractX = this.x + fwdX * 2.55 + rightX * 1.15;
+          this.boulder.extractZ = this.z + fwdZ * 2.55 + rightZ * 1.15;
+          this.boulder.x = this.boulder.extractX;
+          this.boulder.z = this.boulder.extractZ;
+        }
+        const exGround = terrainHeightAt(this.boulder.extractX, this.boulder.extractZ);
+        if (p < 0.35) {
+          this.boulder.stage = 'extracting';
+          this.boulder.extractProgress = 0;
+          this.boulder.y = exGround - 0.95;
+        } else if (p < 0.68) {
+          const rip = clampNumber((p - 0.35) / 0.33, 0, 1);
+          this.boulder.stage = 'extracting';
+          this.boulder.extractProgress = rip;
+          this.boulder.y = exGround - 0.95 + rip * 1.45;
+          if (!this.boulderExtractedThisCast && p >= 0.44) {
+            this.boulderExtractedThisCast = true;
+            events.boulderExtracted = true;
+          }
+        } else {
+          const lift = clampNumber((p - 0.68) / 0.32, 0, 1);
+          this.boulder.stage = 'lifting';
+          this.boulder.extractProgress = 1;
+          const fwdX = Math.sin(this.lockedFacingYaw);
+          const fwdZ = Math.cos(this.lockedFacingYaw);
+          const rightX = Math.cos(this.lockedFacingYaw);
+          const rightZ = -Math.sin(this.lockedFacingYaw);
+          this.boulder.x = this.x + fwdX * (2.55 - lift * 0.75) + rightX * (1.15 + lift * 0.95);
+          this.boulder.z = this.z + fwdZ * (2.55 - lift * 0.75) + rightZ * (1.15 + lift * 0.95);
+          this.boulder.y = exGround + 0.5 + lift * 3.8;
+        }
+        // Snapshot predicted aim point continuously until release moment
+        this.lockedTargetX = playerX;
+        this.lockedTargetZ = playerZ;
+      } else if (p < 0.55) {
+        // Rotate only during early telegraph so player can read & circle behind late telegraph
         this.yaw = dampAngle(this.yaw, desiredYaw, 6.2, dt);
         this.lockedTargetX = playerX;
         this.lockedTargetZ = playerZ;
@@ -453,7 +663,7 @@ export class VorgrathAIController {
 
     if (this.state === 'execute') {
       this.stateTimer += dt;
-      this.stepExecution(dt, obstacles);
+      this.stepExecution(dt, playerX, playerZ, obstacles, events);
 
       if (this.stateTimer >= this.stateDuration) {
         const spec = BOSS_ATTACK_SPECS[this.currentAttack!];
@@ -493,16 +703,25 @@ export class VorgrathAIController {
     const freshPool = pool.filter((id) => !this.recentAttacks.includes(id));
     const finalPool = freshPool.length > 0 ? freshPool : pool;
 
-    // Deterministic cycling combined with distance variation so all attacks occur naturally
+    // Give boulder_throw higher likelihood at mid/long range across all 3 phases
+    if (distToPlayer >= 6.8 && !this.recentAttacks.includes('boulder_throw') && this.attackRollCounter % 3 === 1) {
+      this.attackRollCounter++;
+      this.recordRecentAttack('boulder_throw');
+      return 'boulder_throw';
+    }
+
     const idx = (this.attackRollCounter + Math.floor(distToPlayer * 1.7)) % finalPool.length;
     this.attackRollCounter++;
     const chosen = finalPool[idx];
+    this.recordRecentAttack(chosen);
+    return chosen;
+  }
 
+  private recordRecentAttack(chosen: BossAttackId): void {
     this.recentAttacks.push(chosen);
     if (this.recentAttacks.length > 3) {
       this.recentAttacks.shift();
     }
-    return chosen;
   }
 
   private onExecutionBegin(): void {
@@ -564,8 +783,8 @@ export class VorgrathAIController {
         for (let i = 0; i < 4; i++) {
           const spreadAngle = (i / 4) * Math.PI * 2 + 0.4;
           const offsetR = i === 0 ? 0.6 : 4.2 + i * 0.9;
-          const tx = (i === 0 ? this.lockedTargetX : GAME_CONFIG.boss.arenaX + Math.cos(spreadAngle) * offsetR);
-          const tz = (i === 0 ? this.lockedTargetZ : GAME_CONFIG.boss.arenaZ + Math.sin(spreadAngle) * offsetR);
+          const tx = i === 0 ? this.lockedTargetX : GAME_CONFIG.boss.arenaX + Math.cos(spreadAngle) * offsetR;
+          const tz = i === 0 ? this.lockedTargetZ : GAME_CONFIG.boss.arenaZ + Math.sin(spreadAngle) * offsetR;
           this.spawnGroundHazard({
             kind: 'falling_trunk',
             x: tx,
@@ -584,7 +803,13 @@ export class VorgrathAIController {
     }
   }
 
-  private stepExecution(dt: number, obstacles: readonly WorldObstacle[]): void {
+  private stepExecution(
+    dt: number,
+    playerX: number,
+    playerZ: number,
+    obstacles: readonly WorldObstacle[],
+    events: BossAiEvents,
+  ): void {
     const p = this.executeProgress;
     const fwdX = Math.sin(this.lockedFacingYaw);
     const fwdZ = Math.cos(this.lockedFacingYaw);
@@ -627,6 +852,29 @@ export class VorgrathAIController {
         const resolved = this.resolveBossPosition(nextX, nextZ, obstacles);
         this.x = resolved.x;
         this.z = resolved.z;
+        break;
+      }
+
+      case 'boulder_throw': {
+        if (!this.boulderReleasedThisCast) {
+          const rightX = Math.cos(this.lockedFacingYaw);
+          const rightZ = -Math.sin(this.lockedFacingYaw);
+          const windup = clampNumber(p / 0.34, 0, 1);
+          const bossY = terrainHeightAt(this.x, this.z);
+          // Carry boulder around back-right shoulder windup -> forward release arc
+          this.boulder.stage = 'lifting';
+          this.boulder.x =
+            this.x + fwdX * lerpNumber(1.8, -1.1, Math.sin(windup * Math.PI * 0.8)) + rightX * 2.25;
+          this.boulder.z =
+            this.z + fwdZ * lerpNumber(1.8, -1.1, Math.sin(windup * Math.PI * 0.8)) + rightZ * 2.25;
+          this.boulder.y = bossY + lerpNumber(4.3, 5.15, windup);
+
+          if (p >= 0.34) {
+            this.boulderReleasedThisCast = true;
+            this.launchBoulderAtPredictedTarget(playerX, playerZ);
+            events.boulderThrown = true;
+          }
+        }
         break;
       }
 
@@ -704,8 +952,115 @@ export class VorgrathAIController {
     }
   }
 
+  private launchBoulderAtPredictedTarget(playerX: number, playerZ: number): void {
+    // Predict player's position at launch moment ONLY (clamped lead; zero infinite homing!)
+    const leadSec = this.phase === 1 ? 0.34 : this.phase === 2 ? 0.44 : 0.5;
+    let aimX = playerX + clampNumber(this.playerVelX * leadSec, -3.2, 3.2);
+    let aimZ = playerZ + clampNumber(this.playerVelZ * leadSec, -3.2, 3.2);
+
+    // Keep aim inside clearing / world bounds
+    const toAimX = aimX - GAME_CONFIG.boss.arenaX;
+    const toAimZ = aimZ - GAME_CONFIG.boss.arenaZ;
+    const aimDist = Math.hypot(toAimX, toAimZ);
+    const maxClearing = GAME_CONFIG.boss.arenaRadius + 2.0;
+    if (aimDist > maxClearing) {
+      aimX = GAME_CONFIG.boss.arenaX + (toAimX / aimDist) * maxClearing;
+      aimZ = GAME_CONFIG.boss.arenaZ + (toAimZ / aimDist) * maxClearing;
+    }
+
+    const fwdX = Math.sin(this.lockedFacingYaw);
+    const fwdZ = Math.cos(this.lockedFacingYaw);
+    const startX = this.x + fwdX * 2.2;
+    const startZ = this.z + fwdZ * 2.2;
+    const startY = terrainHeightAt(this.x, this.z) + 4.4;
+    const endY = terrainHeightAt(aimX, aimZ) + this.boulder.radius * 0.4;
+
+    const dx = aimX - startX;
+    const dz = aimZ - startZ;
+    const horizDist = Math.max(2.5, Math.hypot(dx, dz));
+    const horizSpeed = this.phase === 1 ? 15.8 : this.phase === 2 ? 18.2 : 20.6;
+    const flightTime = clampNumber(horizDist / horizSpeed, 0.36, 1.35);
+
+    this.boulder.active = true;
+    this.boulder.stage = 'airborne';
+    this.boulder.x = startX;
+    this.boulder.y = startY;
+    this.boulder.z = startZ;
+    this.boulder.targetX = aimX;
+    this.boulder.targetZ = aimZ;
+    this.boulder.vx = dx / flightTime;
+    this.boulder.vz = dz / flightTime;
+    this.boulder.vy = (endY - startY + 0.5 * BOULDER_GRAVITY * flightTime * flightTime) / flightTime;
+    this.boulder.hitPlayer = false;
+    this.boulder.impactTimer = 0;
+    this.boulderImpactWindowDone = false;
+    this.yaw = Math.atan2(dx, dz);
+  }
+
+  private updateBoulder(
+    dt: number,
+    obstacles: readonly WorldObstacle[],
+    events: BossAiEvents,
+  ): void {
+    const b = this.boulder;
+    if (!b.active) return;
+
+    if (b.stage === 'airborne') {
+      b.x += b.vx * dt;
+      b.z += b.vz * dt;
+      b.vy -= BOULDER_GRAVITY * dt;
+      b.y += b.vy * dt;
+      b.rotX += dt * 7.5;
+      b.rotZ += dt * 4.2;
+
+      const groundY = terrainHeightAt(b.x, b.z);
+      let collidedObstacle = false;
+      for (let i = 0; i < obstacles.length; i++) {
+        const obs = obstacles[i];
+        if (obs.id === 'vorgrath-boss') continue;
+        if (obs.kind === 'circle') {
+          const d = Math.hypot(b.x - obs.x, b.z - obs.z);
+          if (d <= obs.radius + b.radius * 0.72 && b.y <= groundY + 3.8) {
+            collidedObstacle = true;
+            break;
+          }
+        } else {
+          const cx = clampNumber(b.x, obs.x - obs.halfWidth, obs.x + obs.halfWidth);
+          const cz = clampNumber(b.z, obs.z - obs.halfDepth, obs.z + obs.halfDepth);
+          if (Math.hypot(b.x - cx, b.z - cz) <= b.radius * 0.7 && b.y <= groundY + 3.8) {
+            collidedObstacle = true;
+            break;
+          }
+        }
+      }
+
+      const arenaDist = Math.hypot(b.x - GAME_CONFIG.boss.arenaX, b.z - GAME_CONFIG.boss.arenaZ);
+      const hitGround = b.y <= groundY + b.radius * 0.42;
+
+      if (hitGround || collidedObstacle || arenaDist >= GAME_CONFIG.boss.arenaRadius + 4.0) {
+        b.stage = 'impacted';
+        b.y = Math.max(b.y, groundY + 0.12);
+        b.vx = 0;
+        b.vy = 0;
+        b.vz = 0;
+        b.impactTimer = 0;
+        this.boulderImpactWindowDone = false;
+        events.boulderImpacted = { x: b.x, y: groundY, z: b.z };
+      }
+    } else if (b.stage === 'impacted') {
+      b.impactTimer += dt;
+      // AoE shock window only valid for the initial 0.16s burst (never lingers as invisible trap)
+      if (b.impactTimer >= 0.16) {
+        this.boulderImpactWindowDone = true;
+      }
+      if (b.impactTimer >= b.impactDuration) {
+        this.resetBoulder();
+      }
+    }
+  }
+
   /**
-   * Checks active melee arcs, charge collision, ground hazards, thorn projectiles, and root waves against the player.
+   * Checks active melee arcs, charge collision, ground hazards, thorn projectiles, boulder, and root waves against the player.
    */
   checkPlayerHits(
     playerX: number,
@@ -738,6 +1093,8 @@ export class VorgrathAIController {
             knockbackZ: (dz / len) * 5.2,
             snareDuration: 0,
             sourceAttack: 'colossal_sweep',
+            originX: this.x,
+            originZ: this.z,
           };
         }
       }
@@ -761,11 +1118,54 @@ export class VorgrathAIController {
           knockbackZ: (dz / len) * 6.5,
           snareDuration: 0,
           sourceAttack: 'trunk_charge',
+          originX: this.x,
+          originZ: this.z,
         };
       }
     }
 
-    // 3. Active Ground Hazards (slams, root grab, root lance spikes, forest prison, falling trunks)
+    // 3. Airborne or freshly-impacted Boulder (single hit per throw!)
+    const b = this.boulder;
+    if (b.active && !b.hitPlayer) {
+      const groundY = terrainHeightAt(b.x, b.z);
+      if (b.stage === 'airborne' && b.y <= groundY + 2.05) {
+        const dx = playerX - b.x;
+        const dz = playerZ - b.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= b.radius + playerRadius + 0.35) {
+          b.hitPlayer = true;
+          const len = Math.max(0.1, dist);
+          return {
+            damage: b.damage,
+            knockbackX: (dx / len) * 5.8,
+            knockbackZ: (dz / len) * 5.8,
+            snareDuration: 0,
+            sourceAttack: 'boulder_throw',
+            originX: b.x - b.vx * 0.1,
+            originZ: b.z - b.vz * 0.1,
+          };
+        }
+      } else if (b.stage === 'impacted' && !this.boulderImpactWindowDone) {
+        const dx = playerX - b.x;
+        const dz = playerZ - b.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= b.impactRadius + playerRadius * 0.75) {
+          b.hitPlayer = true;
+          const len = Math.max(0.1, dist);
+          return {
+            damage: b.damage,
+            knockbackX: (dx / len) * 5.6,
+            knockbackZ: (dz / len) * 5.6,
+            snareDuration: 0,
+            sourceAttack: 'boulder_throw',
+            originX: dist > 0.25 ? b.x : this.x,
+            originZ: dist > 0.25 ? b.z : this.z,
+          };
+        }
+      }
+    }
+
+    // 4. Active Ground Hazards (slams, root grab, root lance spikes, forest prison, falling trunks)
     for (const h of this.hazards) {
       if (h.hitPlayer || !h.triggered || h.activeTimer > h.activeDuration) continue;
       const dx = playerX - h.x;
@@ -780,11 +1180,13 @@ export class VorgrathAIController {
           knockbackZ: (dz / len) * 4.0,
           snareDuration: h.snareDuration,
           sourceAttack: 'hazard',
+          originX: dist > 0.35 ? h.x : this.x,
+          originZ: dist > 0.35 ? h.z : this.z,
         };
       }
     }
 
-    // 4. Thorn Rain projectiles
+    // 5. Thorn Rain projectiles
     for (const proj of this.projectiles) {
       if (proj.hitPlayer || proj.y > 1.7) continue;
       const dx = playerX - proj.x;
@@ -797,11 +1199,13 @@ export class VorgrathAIController {
           knockbackZ: proj.vz * 0.2,
           snareDuration: 0,
           sourceAttack: 'thorn_rain',
+          originX: proj.x - proj.vx * 0.15,
+          originZ: proj.z - proj.vz * 0.15,
         };
       }
     }
 
-    // 5. Traveling Root Wave
+    // 6. Traveling Root Wave
     for (const wave of this.waves) {
       if (wave.hitPlayer) continue;
       const relX = playerX - wave.x;
@@ -821,6 +1225,8 @@ export class VorgrathAIController {
           knockbackZ: wave.dirZ * 5.0,
           snareDuration: 0,
           sourceAttack: 'root_wave',
+          originX: playerX - wave.dirX * 2.5,
+          originZ: playerZ - wave.dirZ * 2.5,
         };
       }
     }
@@ -840,7 +1246,6 @@ export class VorgrathAIController {
       obstacles,
     );
 
-    // Keep Vorgrath inside the forest clearing so he never clips out into outer woods
     const dx = resolved.x - GAME_CONFIG.boss.arenaX;
     const dz = resolved.z - GAME_CONFIG.boss.arenaZ;
     const maxOffset = GAME_CONFIG.boss.arenaRadius - GAME_CONFIG.boss.collisionRadius - 0.6;
@@ -924,5 +1329,7 @@ export class VorgrathAIController {
     this.lanceSpawnedCount = 0;
     this.thornsFired = false;
     this.waveFired = false;
+    this.boulderExtractedThisCast = false;
+    this.boulderReleasedThisCast = false;
   }
 }

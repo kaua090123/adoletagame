@@ -4,7 +4,7 @@ import type { CutsceneFrameState } from '../cutscene/VorgrathCutscene';
 import type { VorgrathAIController } from '../boss/VorgrathAI';
 import { clampNumber, lerpNumber, smoothstep } from '../math';
 
-const DEBRIS_COUNT = 160;
+const DEBRIS_COUNT = 180;
 const HAZARD_POOL_SIZE = 14;
 const PROJ_POOL_SIZE = 12;
 const WAVE_POOL_SIZE = 3;
@@ -17,8 +17,8 @@ interface HazardVisual {
 }
 
 /**
- * Deterministic organic vertex gnarling helper: twists & displaces cylinder/polyhedron geometry
- * so Vorgrath looks sculpted out of ancient, twisted, unnatural living wood rather than clean primitives.
+ * Deterministic organic vertex gnarling helper: twists & displaces geometry
+ * so Vorgrath looks sculpted out of ancient, twisted, unnatural living wood.
  */
 function gnarlGeometry(
   geo: THREE.BufferGeometry,
@@ -44,22 +44,30 @@ function gnarlGeometry(
       Math.sin(x * 3.4 + y * 2.3 + seed) * 0.55 +
       Math.cos(z * 4.1 - y * 2.9 + seed * 1.7) * 0.45;
     const radialScale = 1 + ripple * amp;
-    pos.setXYZ(i, x * radialScale, y + Math.sin(x * 2.7 + z * 2.4) * (amp * 0.25), z * radialScale);
+    pos.setXYZ(
+      i,
+      x * radialScale,
+      y + Math.sin(x * 2.7 + z * 2.4) * (amp * 0.25),
+      z * radialScale,
+    );
   }
   geo.computeVertexNormals();
   return geo;
 }
 
 /**
- * Vorgrath, O Deus Enraizado:
- * - Grotesque, unnatural living-wood abomination: hunched asymmetrical twisted trunk with exposed ribs,
- *   deep chest cavity with faint dark-crimson sap fissures, protruding bark thorns & burls, braided tendon roots,
- *   irregular monstrous legs with knee spurs, grotesquely long crooked multi-segment arms with gnarled branch-fingers,
- *   non-human asymmetrical bark-fused head with recessed shadowy eye cavities, split-timber toothed maw,
- *   and asymmetrical dead-wood antler horns draped in moss & dry leaves.
+ * Vorgrath — O Deus Enraizado, O Invencível:
+ * - Radically asymmetric, hunched, grotesque living-wood abomination (zero ordinary-tree silhouette):
+ *   * Sculpted S-curved canted spine + towering asymmetric dorsal hump & massive right shoulder ridge
+ *   * Hollowed dark chest rift with curved root-ribs, pulsing crimson sap fissures, burls, thorns & moss
+ *   * Non-human split-bark skull fused directly into upper chest collar (deep asymmetrical eye cavities,
+ *     jagged double-rowed timber teeth, snapped & twisted dead-wood antler horns)
+ *   * Extreme asymmetrical limbs: grotesquely elongated right crushing arm almost dragging the ground vs
+ *     shorter deformed tangle of braided roots, bark-plates & branch-spurs on the left arm
+ *   * Disproportionate crooked legs + trailing ground-anchoring roots
  * - Pre-cutscene: 100% ordinary small forest tree flush on ground (hidden eyes & arms, closed bark).
- * - Cena 2 (sapling_awakens): bark splits, red eyes ignite inside, branch-arms unfold, tilts & lunges.
- * - Cena 4 -> Combat: remains physically tethered to Vorgrath's left upper shoulder via umbilical root.
+ * - Cena 2 (sapling_awakens): bark splits, crimson eyes ignite inside, branch-arms unfold, lunges.
+ * - Cena 4 -> Combat: remains physically tethered to Vorgrath's left upper torso via umbilical root.
  */
 export class VorgrathModel {
   readonly root = new THREE.Group();
@@ -83,17 +91,17 @@ export class VorgrathModel {
   private readonly saplingSurfaceRoots: THREE.Mesh[] = [];
   private readonly saplingTetherMesh: THREE.Mesh;
 
-  private readonly leftShoulderPivot = new THREE.Group();
-  private readonly leftElbowPivot = new THREE.Group();
-  private readonly rightShoulderPivot = new THREE.Group();
-  private readonly rightElbowPivot = new THREE.Group();
+  readonly leftShoulderPivot = new THREE.Group();
+  readonly leftElbowPivot = new THREE.Group();
+  readonly rightShoulderPivot = new THREE.Group();
+  readonly rightElbowPivot = new THREE.Group();
   private readonly rightClubHead: THREE.Mesh;
-  private readonly leftLegPivot = new THREE.Group();
-  private readonly rightLegPivot = new THREE.Group();
+  readonly leftLegPivot = new THREE.Group();
+  readonly rightLegPivot = new THREE.Group();
 
   private readonly leftFingers: THREE.Mesh[] = [];
   private readonly rightFingers: THREE.Mesh[] = [];
-  private readonly crownBranches: THREE.Group[] = [];
+  private readonly crownBranches: Array<{ group: THREE.Group; baseRotZ: number }> = [];
   private readonly writhingRoots: Array<{ mesh: THREE.Mesh; phase: number }> = [];
   private readonly emergingRoots: THREE.Mesh[] = [];
   private readonly soilPlates: Array<{
@@ -111,11 +119,20 @@ export class VorgrathModel {
   private readonly barkMat: THREE.MeshStandardMaterial;
   private readonly shockwaveRing: THREE.Mesh;
 
-  // Pooled 10-attack world visuals
+  // Pooled 11-attack world visuals
   private readonly hazardPool: HazardVisual[] = [];
   private readonly projectilePool: THREE.Mesh[] = [];
   private readonly wavePool: THREE.Group[] = [];
   private readonly sweepArcMesh: THREE.Mesh;
+
+  // Pooled Boulder Throw visuals (stone boulder + soil extraction crater + target/impact ring)
+  readonly boulderGroup = new THREE.Group();
+  private readonly boulderMesh: THREE.Mesh;
+  private readonly boulderCraterGroup = new THREE.Group();
+  private readonly boulderCraterClods: Array<{ mesh: THREE.Mesh; angle: number }> = [];
+  private readonly boulderTargetRing: THREE.Mesh;
+  private readonly boulderImpactRing: THREE.Mesh;
+  private lastBoulderStage: string = 'inactive';
 
   // Pooled debris particles
   private readonly debrisInstanced: THREE.InstancedMesh;
@@ -138,53 +155,63 @@ export class VorgrathModel {
 
   private hitFlashTimer = 0;
   private shockwaveLife = 0;
+  private boulderImpactLife = 0;
 
   constructor(textures: ProceduralTextureSet) {
     this.root.name = 'VorgrathBoss';
     this.worldEffectsGroup.name = 'VorgrathWorldHazards';
 
     this.barkMat = new THREE.MeshStandardMaterial({
-      color: 0xc8bfb4,
+      color: 0x9e9388,
       map: textures.barkAlbedo,
       bumpMap: textures.barkBump,
-      bumpScale: 0.14,
-      roughness: 0.93,
+      bumpScale: 0.16,
+      roughness: 0.94,
       metalness: 0.03,
-      envMapIntensity: 0.42,
+      envMapIntensity: 0.4,
     });
 
     const rootWoodMat = new THREE.MeshStandardMaterial({
-      color: 0x7b6d5e,
+      color: 0x625649,
       map: textures.barkAlbedo,
       bumpMap: textures.barkBump,
-      bumpScale: 0.13,
-      roughness: 0.95,
+      bumpScale: 0.14,
+      roughness: 0.96,
       metalness: 0.03,
-      envMapIntensity: 0.38,
+      envMapIntensity: 0.35,
+    });
+
+    const charredWoodMat = new THREE.MeshStandardMaterial({
+      color: 0x2c2420,
+      map: textures.barkAlbedo,
+      bumpMap: textures.barkBump,
+      bumpScale: 0.15,
+      roughness: 0.97,
+      metalness: 0.04,
     });
 
     const cavityMat = new THREE.MeshStandardMaterial({
-      color: 0x100c0b,
-      roughness: 0.98,
+      color: 0x0d0908,
+      roughness: 0.99,
       metalness: 0.02,
     });
 
     const sapMat = new THREE.MeshStandardMaterial({
-      color: 0x1e0907,
-      emissive: 0x2a0503,
-      emissiveIntensity: 0.18,
-      roughness: 0.18,
+      color: 0x220806,
+      emissive: 0x3b0804,
+      emissiveIntensity: 0.24,
+      roughness: 0.16,
       metalness: 0.12,
     });
 
     const mossMat = new THREE.MeshStandardMaterial({
-      color: 0x263821,
+      color: 0x22361d,
       roughness: 0.96,
       metalness: 0.01,
     });
 
     const dryLeafMat = new THREE.MeshStandardMaterial({
-      color: 0x2f2016,
+      color: 0x2d1d14,
       roughness: 0.94,
       metalness: 0.02,
     });
@@ -205,18 +232,18 @@ export class VorgrathModel {
     });
 
     this.fissureMat = new THREE.MeshStandardMaterial({
-      color: 0x1c0504,
-      emissive: 0x7a120a,
-      emissiveIntensity: 0.16,
-      roughness: 0.42,
+      color: 0x200504,
+      emissive: 0x8f180d,
+      emissiveIntensity: 0.22,
+      roughness: 0.38,
       metalness: 0.08,
     });
 
     this.eyeMat = new THREE.MeshStandardMaterial({
-      color: 0x140302,
-      emissive: 0xb8180e,
+      color: 0x160302,
+      emissive: 0xd91f12,
       emissiveIntensity: 0,
-      roughness: 0.22,
+      roughness: 0.18,
       metalness: 0.05,
     });
 
@@ -259,6 +286,7 @@ export class VorgrathModel {
     this.materials.push(
       this.barkMat,
       rootWoodMat,
+      charredWoodMat,
       cavityMat,
       sapMat,
       mossMat,
@@ -305,7 +333,11 @@ export class VorgrathModel {
       const rLen = 3.2 + (i % 3) * 1.15;
       const curve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(Math.cos(a) * 0.65, -2.5, Math.sin(a) * 0.65),
-        new THREE.Vector3(Math.cos(a) * (rLen * 0.48), 1.45 + (i % 2) * 0.5, Math.sin(a) * (rLen * 0.48)),
+        new THREE.Vector3(
+          Math.cos(a) * (rLen * 0.48),
+          1.45 + (i % 2) * 0.5,
+          Math.sin(a) * (rLen * 0.48),
+        ),
         new THREE.Vector3(Math.cos(a) * rLen, -0.5, Math.sin(a) * rLen),
       ]);
       const rootGeo = new THREE.TubeGeometry(curve, 14, 0.25 - (i % 2) * 0.04, 7, false);
@@ -323,168 +355,266 @@ export class VorgrathModel {
     this.root.add(this.giantBodyPivot);
     this.giantBodyPivot.add(this.pelvisPivot);
 
-    // Monstrous digitigrade-like irregular root legs with jagged knee spurs
-    const thighGeo = gnarlGeometry(new THREE.CylinderGeometry(0.58, 0.42, 2.1, 9, 4), 0.16, 0.35, 1.3);
-    const shinGeo = gnarlGeometry(new THREE.CylinderGeometry(0.44, 0.78, 2.05, 9, 4), 0.18, -0.4, 2.7);
-    const spurGeo = new THREE.ConeGeometry(0.24, 0.92, 5);
-    const footRootGeo = gnarlGeometry(new THREE.ConeGeometry(0.88, 0.8, 7), 0.14, 0.2, 4.1);
-    const toeRootGeo = new THREE.ConeGeometry(0.21, 1.05, 5);
-    this.geometries.push(thighGeo, shinGeo, spurGeo, footRootGeo, toeRootGeo);
+    // 3a. Disproportionate Asymmetrical Root-Legs & Ground-Anchoring Trailing Roots
+    const heavyThighGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.68, 0.48, 2.2, 9, 4),
+      0.22,
+      0.42,
+      1.3,
+    );
+    const leanThighGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.46, 0.34, 2.0, 8, 4),
+      0.2,
+      -0.38,
+      2.1,
+    );
+    const shinGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.42, 0.84, 2.15, 9, 4),
+      0.22,
+      -0.45,
+      2.7,
+    );
+    const spurGeo = new THREE.ConeGeometry(0.26, 1.05, 5);
+    const footRootGeo = gnarlGeometry(new THREE.ConeGeometry(0.95, 0.85, 7), 0.18, 0.25, 4.1);
+    const toeRootGeo = new THREE.ConeGeometry(0.22, 1.2, 5);
+    this.geometries.push(heavyThighGeo, leanThighGeo, shinGeo, spurGeo, footRootGeo, toeRootGeo);
 
-    const buildGiantLeg = (pivot: THREE.Group, x: number, scaleMod: number, kneeCant: number) => {
-      pivot.position.set(x, 2.65, 0);
-      const thigh = new THREE.Mesh(thighGeo, this.barkMat);
-      thigh.position.set(0, -0.82, -0.14);
-      thigh.rotation.x = 0.22;
-      thigh.rotation.z = kneeCant;
-      thigh.scale.set(scaleMod, 1, 1.12);
+    const buildAsymLeg = (
+      pivot: THREE.Group,
+      x: number,
+      y: number,
+      isLeft: boolean,
+    ) => {
+      pivot.position.set(x, y, isLeft ? 0.08 : -0.14);
+      const thigh = new THREE.Mesh(isLeft ? heavyThighGeo : leanThighGeo, this.barkMat);
+      thigh.position.set(isLeft ? -0.12 : 0.08, -0.78, isLeft ? -0.22 : -0.08);
+      thigh.rotation.x = isLeft ? 0.28 : 0.36;
+      thigh.rotation.z = isLeft ? 0.14 : -0.16;
+      thigh.scale.set(isLeft ? 1.18 : 0.92, isLeft ? 1.04 : 0.96, 1.14);
       thigh.castShadow = true;
 
       const shin = new THREE.Mesh(shinGeo, rootWoodMat);
-      shin.position.set(0, -1.82, 0.14);
-      shin.rotation.x = -0.18;
+      shin.position.set(isLeft ? -0.1 : 0.12, -1.78, isLeft ? 0.18 : 0.24);
+      shin.rotation.x = isLeft ? -0.22 : -0.28;
+      shin.scale.set(isLeft ? 1.15 : 0.86, 1.0, 1.1);
       shin.castShadow = true;
 
-      const kneeSpur = new THREE.Mesh(spurGeo, this.barkMat);
-      kneeSpur.position.set(x * 0.08, -1.05, 0.56);
-      kneeSpur.rotation.x = Math.PI * 0.22;
+      const kneeSpur = new THREE.Mesh(spurGeo, charredWoodMat);
+      kneeSpur.position.set(isLeft ? -0.12 : 0.15, -1.0, 0.58);
+      kneeSpur.rotation.x = Math.PI * 0.24;
       kneeSpur.castShadow = true;
 
       const foot = new THREE.Mesh(footRootGeo, rootWoodMat);
-      foot.position.set(0, -2.42, 0.24);
+      foot.position.set(isLeft ? -0.08 : 0.12, -2.38, 0.28);
+      foot.scale.set(isLeft ? 1.18 : 0.9, 1, 1.15);
       foot.castShadow = true;
 
       pivot.add(thigh, shin, kneeSpur, foot);
 
       for (let t = -1; t <= 1; t++) {
         const toe = new THREE.Mesh(toeRootGeo, this.barkMat);
-        toe.position.set(t * 0.36, -2.56, 0.68);
-        toe.rotation.x = Math.PI * 0.45;
-        toe.rotation.z = -t * 0.28;
+        toe.position.set((isLeft ? -0.08 : 0.12) + t * 0.38, -2.52, 0.72);
+        toe.rotation.x = Math.PI * 0.46;
+        toe.rotation.z = -t * 0.32;
         toe.castShadow = true;
         pivot.add(toe);
       }
 
-      const kneeMoss = new THREE.Mesh(gnarlGeometry(new THREE.DodecahedronGeometry(0.36, 0), 0.18, 0.2, 5.2), mossMat);
-      this.geometries.push(kneeMoss.geometry);
-      kneeMoss.position.set(x * 0.15, -1.2, 0.44);
-      kneeMoss.scale.set(1.1, 0.65, 0.72);
-      pivot.add(kneeMoss);
+      // Trailing anchor root behind heel
+      const trailCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -1.8, -0.1),
+        new THREE.Vector3(isLeft ? -0.35 : 0.4, -2.35, -0.95),
+        new THREE.Vector3(isLeft ? -0.6 : 0.75, -2.55, -2.1),
+      ]);
+      const trailGeo = new THREE.TubeGeometry(trailCurve, 9, isLeft ? 0.22 : 0.16, 6, false);
+      this.geometries.push(trailGeo);
+      const trailMesh = new THREE.Mesh(trailGeo, rootWoodMat);
+      trailMesh.castShadow = true;
+      pivot.add(trailMesh);
 
       this.pelvisPivot.add(pivot);
     };
-    buildGiantLeg(this.leftLegPivot, -1.08, 1.08, 0.08);
-    buildGiantLeg(this.rightLegPivot, 1.04, 0.94, -0.1);
 
-    // Pelvis & Twisted Asymmetrical Torso
-    const pelvisGeo = gnarlGeometry(new THREE.DodecahedronGeometry(1.18, 1), 0.18, 0.25, 7.7);
+    buildAsymLeg(this.leftLegPivot, -1.24, 2.65, true);
+    buildAsymLeg(this.rightLegPivot, 1.02, 2.52, false);
+
+    // Pelvis: crooked gnarled mass with spreading buttress roots
+    const pelvisGeo = gnarlGeometry(new THREE.DodecahedronGeometry(1.22, 1), 0.22, 0.32, 7.7);
     this.geometries.push(pelvisGeo);
     const pelvisMesh = new THREE.Mesh(pelvisGeo, rootWoodMat);
-    pelvisMesh.position.y = 2.7;
-    pelvisMesh.scale.set(1.32, 0.9, 1.04);
+    pelvisMesh.position.set(0.06, 2.62, -0.08);
+    pelvisMesh.rotation.z = -0.09;
+    pelvisMesh.scale.set(1.38, 0.88, 1.12);
     pelvisMesh.castShadow = true;
     this.pelvisPivot.add(pelvisMesh);
 
-    this.torsoPivot.position.set(0, 3.25, 0);
+    // 3b. Sculpted S-Curved Hunched Torso (breaks ordinary cylindrical tree silhouette completely!)
+    this.torsoPivot.position.set(0.05, 3.05, -0.06);
     this.pelvisPivot.add(this.torsoPivot);
 
-    // Gnarled trunk shell, deep hollowed chest cavity, exposed rib-slats, burls, dorsal spines & sap streaks
-    const coreGeo = gnarlGeometry(new THREE.CylinderGeometry(0.84, 0.62, 2.65, 9, 4), 0.14, 0.4, 3.3);
-    const trunkBarkGeo = gnarlGeometry(new THREE.CylinderGeometry(1.48, 1.02, 3.12, 11, 5), 0.2, 0.55, 9.1);
-    const ribGeo = gnarlGeometry(new THREE.CylinderGeometry(0.28, 0.42, 3.15, 7, 4), 0.22, 0.35, 6.4);
-    const shoulderMassGeo = gnarlGeometry(new THREE.DodecahedronGeometry(1.22, 1), 0.22, 0.3, 4.9);
-    const burlGeo = gnarlGeometry(new THREE.DodecahedronGeometry(0.46, 0), 0.24, 0.2, 8.2);
-    const dorsalSpineGeo = new THREE.ConeGeometry(0.22, 1.25, 5);
-    const sapStreakGeo = new THREE.CylinderGeometry(0.06, 0.12, 1.65, 5);
-    this.geometries.push(coreGeo, trunkBarkGeo, ribGeo, shoulderMassGeo, burlGeo, dorsalSpineGeo, sapStreakGeo);
+    const spineCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.08, -0.15, -0.1),
+      new THREE.Vector3(0.24, 1.15, -0.42),
+      new THREE.Vector3(-0.14, 2.38, -0.18),
+      new THREE.Vector3(0.16, 3.12, 0.56),
+    ]);
+    const spineTrunkGeo = gnarlGeometry(
+      new THREE.TubeGeometry(spineCurve, 18, 1.05, 10, false),
+      0.2,
+      0.38,
+      9.1,
+    );
+    const backSpineCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.15, 0.2, -0.45),
+      new THREE.Vector3(0.35, 1.75, -1.12),
+      new THREE.Vector3(0.12, 3.05, -0.42),
+    ]);
+    const backRidgeGeo = gnarlGeometry(
+      new THREE.TubeGeometry(backSpineCurve, 14, 0.72, 8, false),
+      0.22,
+      -0.3,
+      5.2,
+    );
+    const coreGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.76, 0.52, 2.35, 8, 4),
+      0.16,
+      0.42,
+      3.3,
+    );
+    const cavityGeo = new THREE.DodecahedronGeometry(0.92, 1);
+    const shoulderMassGeo = gnarlGeometry(
+      new THREE.DodecahedronGeometry(1.26, 1),
+      0.26,
+      0.34,
+      4.9,
+    );
+    const burlGeo = gnarlGeometry(new THREE.DodecahedronGeometry(0.52, 0), 0.26, 0.22, 8.2);
+    const dorsalSpineGeo = new THREE.ConeGeometry(0.24, 1.45, 5);
+    const sapStreakGeo = new THREE.CylinderGeometry(0.05, 0.11, 1.55, 5);
+    this.geometries.push(
+      spineTrunkGeo,
+      backRidgeGeo,
+      coreGeo,
+      cavityGeo,
+      shoulderMassGeo,
+      burlGeo,
+      dorsalSpineGeo,
+      sapStreakGeo,
+    );
 
-    // Deep dark chest cavity + recessed crimson heartwood core inside splits
-    const cavityGeo = new THREE.CylinderGeometry(0.76, 0.55, 1.85, 8);
-    this.geometries.push(cavityGeo);
+    const torsoSpine = new THREE.Mesh(spineTrunkGeo, this.barkMat);
+    torsoSpine.scale.set(1.18, 1.02, 0.92);
+    torsoSpine.castShadow = true;
+    torsoSpine.receiveShadow = true;
+
+    const dorsalHump = new THREE.Mesh(backRidgeGeo, charredWoodMat);
+    dorsalHump.scale.set(1.25, 1.05, 1.15);
+    dorsalHump.castShadow = true;
+
     const chestCavity = new THREE.Mesh(cavityGeo, cavityMat);
-    chestCavity.position.set(0.06, 1.48, 0.58);
-    chestCavity.scale.set(0.9, 1, 0.65);
+    chestCavity.position.set(0.08, 1.48, 0.58);
+    chestCavity.scale.set(0.96, 1.25, 0.65);
 
     const heartCore = new THREE.Mesh(coreGeo, this.fissureMat);
-    heartCore.position.set(0.02, 1.46, 0.24);
+    heartCore.position.set(0.06, 1.44, 0.28);
 
-    // Hunched twisted outer trunk (noticeably canted & asymmetrical)
-    const torsoBark = new THREE.Mesh(trunkBarkGeo, this.barkMat);
-    torsoBark.position.set(0.12, 1.54, -0.08);
-    torsoBark.scale.set(1.22, 1.04, 0.94);
-    torsoBark.rotation.set(0.14, 0.32, -0.08);
-    torsoBark.castShadow = true;
-    torsoBark.receiveShadow = true;
-    this.torsoPivot.add(heartCore, chestCavity, torsoBark);
+    this.torsoPivot.add(torsoSpine, dorsalHump, heartCore, chestCavity);
 
-    // Asymmetric jagged bark ribs framing chest cavity & back
-    for (let r = 0; r < 7; r++) {
-      const a = (r / 7) * Math.PI * 2 + 0.26;
-      const rib = new THREE.Mesh(ribGeo, r % 2 === 0 ? this.barkMat : rootWoodMat);
-      rib.position.set(Math.cos(a) * 1.18, 1.52, Math.sin(a) * 0.92);
-      rib.rotation.y = -a + 0.15;
-      rib.rotation.z = (r % 2 === 0 ? 1 : -1) * 0.18;
-      rib.scale.set(0.85 + (r % 3) * 0.22, 0.96 + (r % 2) * 0.16, 0.92);
-      rib.castShadow = true;
-      this.torsoPivot.add(rib);
+    // Asymmetrical Curved Rib-Arches wrapping around the hollowed chest rift
+    for (let r = 0; r < 6; r++) {
+      const side = r % 2 === 0 ? -1 : 1;
+      const tier = Math.floor(r / 2);
+      const yBase = 0.72 + tier * 0.68 + (side > 0 ? 0.16 : -0.08);
+      const ribCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.45, yBase, -0.58),
+        new THREE.Vector3(side * (1.28 + tier * 0.1), yBase + 0.15, 0.08),
+        new THREE.Vector3(side * (0.58 + (tier % 2) * 0.14), yBase - 0.18, 0.92),
+      ]);
+      const ribGeo = gnarlGeometry(new THREE.TubeGeometry(ribCurve, 10, 0.17, 6, false), 0.15, 0.2, r * 1.4);
+      this.geometries.push(ribGeo);
+      const ribMesh = new THREE.Mesh(ribGeo, r % 3 === 0 ? charredWoodMat : rootWoodMat);
+      ribMesh.castShadow = true;
+      this.torsoPivot.add(ribMesh);
     }
 
-    // Protruding bark burls, dorsal spines & dark glossy sap streaks
-    for (let b = 0; b < 5; b++) {
-      const a = b * 1.25 - 0.5;
+    // Protruding bark burls, jagged dorsal thorns & crimson sap streaks
+    const burlSpots: Array<[number, number, number, number]> = [
+      [-1.18, 0.95, 0.62, 1.1],
+      [1.24, 1.42, 0.45, 1.3],
+      [0.42, 2.85, -1.25, 1.45],
+      [-0.85, 2.15, -0.82, 0.95],
+      [1.05, 0.62, -0.68, 1.05],
+    ];
+    for (let b = 0; b < burlSpots.length; b++) {
+      const [bx, by, bz, bs] = burlSpots[b];
       const burl = new THREE.Mesh(burlGeo, b % 2 === 0 ? rootWoodMat : this.barkMat);
-      burl.position.set(Math.cos(a) * 1.26, 0.8 + b * 0.42, Math.sin(a) * 0.98);
-      burl.scale.set(1.1, 0.85 + (b % 2) * 0.4, 1.2);
+      burl.position.set(bx, by, bz);
+      burl.scale.set(bs, bs * 0.85, bs * 1.15);
       burl.castShadow = true;
       this.torsoPivot.add(burl);
     }
 
-    for (let s = 0; s < 6; s++) {
-      const spine = new THREE.Mesh(dorsalSpineGeo, s % 2 === 0 ? this.barkMat : rootWoodMat);
-      spine.position.set((s % 2 === 0 ? 0.35 : -0.28), 0.75 + s * 0.42, -0.95 - (s % 2) * 0.18);
-      spine.rotation.x = -0.85 - (s % 3) * 0.15;
-      spine.rotation.z = (s % 2 === 0 ? -1 : 1) * 0.28;
-      spine.scale.setScalar(0.85 + (s % 3) * 0.22);
+    for (let s = 0; s < 8; s++) {
+      const spine = new THREE.Mesh(dorsalSpineGeo, s % 2 === 0 ? charredWoodMat : this.barkMat);
+      spine.position.set(
+        (s % 2 === 0 ? 0.42 : -0.34) + Math.sin(s) * 0.18,
+        0.65 + s * 0.36,
+        -1.08 - (s % 3) * 0.2,
+      );
+      spine.rotation.x = -0.92 - (s % 3) * 0.16;
+      spine.rotation.z = (s % 2 === 0 ? -1 : 1) * (0.25 + (s % 2) * 0.14);
+      spine.scale.setScalar(0.85 + (s % 3) * 0.25);
       spine.castShadow = true;
       this.torsoPivot.add(spine);
     }
 
-    for (let s = 0; s < 3; s++) {
+    for (let s = 0; s < 4; s++) {
       const sap = new THREE.Mesh(sapStreakGeo, sapMat);
-      sap.position.set((s - 1) * 0.45 + 0.12, 1.38 - s * 0.18, 0.94);
-      sap.rotation.z = (s - 1) * 0.14;
+      sap.position.set((s - 1.5) * 0.36 + 0.14, 1.42 - (s % 2) * 0.2, 0.86);
+      sap.rotation.z = (s - 1.5) * 0.18;
       this.torsoPivot.add(sap);
     }
 
-    // Grotesquely hunched asymmetrical shoulders (right towering high over left)
+    // Extreme Asymmetrical Shoulder Massifs (right towering monstrous hump vs lower gnarled left shoulder)
     const rightShoulderHump = new THREE.Mesh(shoulderMassGeo, rootWoodMat);
-    rightShoulderHump.position.set(1.26, 2.95, -0.18);
-    rightShoulderHump.scale.set(1.28, 1.15, 1.08);
+    rightShoulderHump.position.set(1.52, 3.05, -0.12);
+    rightShoulderHump.scale.set(1.38, 1.24, 1.18);
     rightShoulderHump.castShadow = true;
 
     const leftShoulderHump = new THREE.Mesh(shoulderMassGeo, this.barkMat);
-    leftShoulderHump.position.set(-1.18, 2.42, -0.22);
-    leftShoulderHump.scale.set(1.06, 0.84, 0.98);
+    leftShoulderHump.position.set(-1.32, 2.28, -0.18);
+    leftShoulderHump.scale.set(1.05, 0.82, 0.98);
     leftShoulderHump.castShadow = true;
 
     const backMoss = new THREE.Mesh(shoulderMassGeo, mossMat);
-    backMoss.position.set(-0.38, 2.68, -0.88);
-    backMoss.scale.set(1.22, 0.56, 0.68);
+    backMoss.position.set(-0.28, 2.82, -1.12);
+    backMoss.scale.set(1.32, 0.58, 0.72);
 
-    const chestDryLeaves = new THREE.Mesh(new THREE.DodecahedronGeometry(0.48, 0), dryLeafMat);
-    this.geometries.push(chestDryLeaves.geometry);
-    chestDryLeaves.position.set(0.92, 3.05, 0.48);
-    chestDryLeaves.scale.set(1.35, 0.55, 0.85);
+    const shoulderDryLeaves = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.52, 0),
+      dryLeafMat,
+    );
+    this.geometries.push(shoulderDryLeaves.geometry);
+    shoulderDryLeaves.position.set(1.18, 3.38, 0.38);
+    shoulderDryLeaves.scale.set(1.35, 0.52, 0.88);
 
-    this.torsoPivot.add(rightShoulderHump, leftShoulderHump, backMoss, chestDryLeaves);
+    this.torsoPivot.add(rightShoulderHump, leftShoulderHump, backMoss, shoulderDryLeaves);
 
-    // Living writhing tendon-roots coiled tightly around waist, chest, neck, and shoulders
+    // Living writhing tendon-roots coiled diagonally around torso & shoulders
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2 + 0.25;
       const tendrilCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(Math.cos(a) * 0.9, 0.05, Math.sin(a) * 0.8),
-        new THREE.Vector3(Math.cos(a + 0.65) * 1.48, 1.2 + (i % 2) * 0.48, Math.sin(a + 0.65) * 1.18),
-        new THREE.Vector3(Math.cos(a + 1.25) * 1.7, 2.3 + (i % 3) * 0.36, Math.sin(a + 1.25) * 1.02),
+        new THREE.Vector3(Math.cos(a) * 0.85, 0.05, Math.sin(a) * 0.8),
+        new THREE.Vector3(
+          Math.cos(a + 0.75) * 1.52,
+          1.22 + (i % 2) * 0.5,
+          Math.sin(a + 0.75) * 1.2,
+        ),
+        new THREE.Vector3(
+          Math.cos(a + 1.35) * 1.78,
+          2.35 + (i % 3) * 0.38,
+          Math.sin(a + 1.35) * 1.04,
+        ),
       ]);
       const tGeo = new THREE.TubeGeometry(tendrilCurve, 12, 0.13 + (i % 2) * 0.04, 6, false);
       this.geometries.push(tGeo);
@@ -497,152 +627,248 @@ export class VorgrathModel {
       });
     }
 
-    // 4. Disproportionately Long, Crooked Arms with Multi-Twig Articulated Branch-Fingers
-    const upperArmGeo = gnarlGeometry(new THREE.CylinderGeometry(0.48, 0.34, 2.45, 8, 4), 0.18, 0.45, 2.2);
-    const forearmGeo = gnarlGeometry(new THREE.CylinderGeometry(0.42, 0.62, 2.65, 8, 4), 0.2, -0.5, 5.5);
-    const fingerGeo = gnarlGeometry(new THREE.ConeGeometry(0.11, 1.25, 5, 3), 0.16, 0.35, 8.8);
-    const clubHeadGeo = gnarlGeometry(new THREE.DodecahedronGeometry(0.95, 1), 0.22, 0.25, 6.1);
-    const shieldBarkGeo = gnarlGeometry(new THREE.BoxGeometry(0.98, 2.0, 0.42, 2, 4, 2), 0.15, 0.15, 3.9);
-    this.geometries.push(upperArmGeo, forearmGeo, fingerGeo, clubHeadGeo, shieldBarkGeo);
+    // 4. EXTREME ASYMMETRICAL ARMS:
+    // Left: shorter deformed mass of braided roots, bark armor plates & thorns
+    // Right: grotesquely elongated arm almost dragging on the ground with 5 crooked branch-claws
+    const upperArmLongGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.5, 0.34, 2.85, 8, 5),
+      0.22,
+      0.52,
+      2.2,
+    );
+    const forearmLongGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.42, 0.68, 3.1, 8, 5),
+      0.24,
+      -0.55,
+      5.5,
+    );
+    const upperArmStubGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.56, 0.42, 1.85, 8, 4),
+      0.26,
+      0.4,
+      3.1,
+    );
+    const forearmStubGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.48, 0.58, 1.95, 8, 4),
+      0.26,
+      -0.45,
+      6.9,
+    );
+    const fingerGeo = gnarlGeometry(
+      new THREE.ConeGeometry(0.11, 1.35, 5, 3),
+      0.18,
+      0.38,
+      8.8,
+    );
+    const clubHeadGeo = gnarlGeometry(
+      new THREE.DodecahedronGeometry(0.96, 1),
+      0.25,
+      0.28,
+      6.1,
+    );
+    const shieldBarkGeo = gnarlGeometry(
+      new THREE.BoxGeometry(1.12, 2.1, 0.48, 2, 4, 2),
+      0.2,
+      0.18,
+      3.9,
+    );
+    this.geometries.push(
+      upperArmLongGeo,
+      forearmLongGeo,
+      upperArmStubGeo,
+      forearmStubGeo,
+      fingerGeo,
+      clubHeadGeo,
+      shieldBarkGeo,
+    );
 
-    // LEFT ARM: Jagged bark-shield & 5 crooked taloned root-fingers
-    this.leftShoulderPivot.position.set(-2.1, 2.42, 0.1);
+    // LEFT ARM (shorter deformed root-bundle & jagged bark shield-mass)
+    this.leftShoulderPivot.position.set(-1.92, 2.18, 0.14);
     this.torsoPivot.add(this.leftShoulderPivot);
-    const lShoulderBraid = new THREE.Mesh(clubHeadGeo, rootWoodMat);
-    lShoulderBraid.scale.set(0.92, 0.85, 0.9);
+    const lShoulderBraid = new THREE.Mesh(clubHeadGeo, charredWoodMat);
+    lShoulderBraid.scale.set(1.05, 0.88, 0.98);
     lShoulderBraid.castShadow = true;
-    const lUpper = new THREE.Mesh(upperArmGeo, this.barkMat);
-    lUpper.position.set(-0.08, -1.04, 0.05);
-    lUpper.rotation.z = -0.14;
-    lUpper.scale.set(1.04, 0.95, 1.06);
-    lUpper.castShadow = true;
-    this.leftElbowPivot.position.set(-0.18, -2.08, 0.12);
-    this.leftShoulderPivot.add(lShoulderBraid, lUpper, this.leftElbowPivot);
 
-    const lLower = new THREE.Mesh(forearmGeo, rootWoodMat);
-    lLower.position.y = -1.08;
-    lLower.scale.set(1.06, 0.94, 1.04);
+    const lUpper = new THREE.Mesh(upperArmStubGeo, this.barkMat);
+    lUpper.position.set(-0.12, -0.88, 0.08);
+    lUpper.rotation.z = -0.2;
+    lUpper.castShadow = true;
+
+    // Extra braided root-mass wrapped over left bicep
+    const lBraidCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.25, -0.2, 0.28),
+      new THREE.Vector3(-0.48, -0.92, -0.22),
+      new THREE.Vector3(-0.15, -1.72, 0.35),
+    ]);
+    const lBraidGeo = new THREE.TubeGeometry(lBraidCurve, 10, 0.19, 6, false);
+    this.geometries.push(lBraidGeo);
+    const lBraid = new THREE.Mesh(lBraidGeo, rootWoodMat);
+    lBraid.castShadow = true;
+
+    this.leftElbowPivot.position.set(-0.24, -1.75, 0.16);
+    this.leftShoulderPivot.add(lShoulderBraid, lUpper, lBraid, this.leftElbowPivot);
+
+    const lLower = new THREE.Mesh(forearmStubGeo, rootWoodMat);
+    lLower.position.y = -0.94;
     lLower.castShadow = true;
-    const lBarkShield = new THREE.Mesh(shieldBarkGeo, this.barkMat);
-    lBarkShield.position.set(-0.36, -1.04, 0.14);
-    lBarkShield.rotation.y = 0.26;
+    const lBarkShield = new THREE.Mesh(shieldBarkGeo, charredWoodMat);
+    lBarkShield.position.set(-0.42, -0.98, 0.18);
+    lBarkShield.rotation.y = 0.28;
+    lBarkShield.rotation.z = -0.12;
     lBarkShield.castShadow = true;
     this.leftElbowPivot.add(lLower, lBarkShield);
 
     for (let f = 0; f < 5; f++) {
       const finger = new THREE.Mesh(fingerGeo, f % 2 === 0 ? this.barkMat : rootWoodMat);
-      const offset = (f - 2) * 0.19;
-      finger.position.set(offset, -2.3, f === 0 ? 0.34 : 0.14 + (f % 2) * 0.08);
-      finger.rotation.x = Math.PI + 0.28 + (f % 2) * 0.18;
-      finger.rotation.z = offset * 0.42;
-      finger.scale.set(0.95, 0.92 + (f % 3) * 0.16, 0.95);
+      const offset = (f - 2) * 0.18;
+      finger.position.set(offset, -1.96, f === 0 ? 0.32 : 0.14 + (f % 2) * 0.08);
+      finger.rotation.x = Math.PI + 0.32 + (f % 2) * 0.18;
+      finger.rotation.z = offset * 0.45;
+      finger.scale.set(0.95, 0.78 + (f % 3) * 0.14, 0.95);
       finger.castShadow = true;
       this.leftElbowPivot.add(finger);
       this.leftFingers.push(finger);
     }
 
-    // RIGHT ARM: Grotesquely elongated crushing limb extending down near ground with 5 long crooked twigs
-    this.rightShoulderPivot.position.set(2.22, 2.86, 0.18);
+    // RIGHT ARM (Grotesquely elongated crushing limb nearly dragging on the ground!)
+    this.rightShoulderPivot.position.set(2.18, 2.94, 0.22);
     this.torsoPivot.add(this.rightShoulderPivot);
     const rShoulderBraid = new THREE.Mesh(clubHeadGeo, rootWoodMat);
-    rShoulderBraid.scale.set(1.12, 1.02, 1.05);
+    rShoulderBraid.scale.set(1.22, 1.12, 1.12);
     rShoulderBraid.castShadow = true;
-    const rUpper = new THREE.Mesh(upperArmGeo, this.barkMat);
-    rUpper.position.set(0.1, -1.26, 0.05);
-    rUpper.rotation.z = 0.12;
-    rUpper.scale.set(1.12, 1.24, 1.12);
+
+    const rUpper = new THREE.Mesh(upperArmLongGeo, this.barkMat);
+    rUpper.position.set(0.14, -1.42, 0.08);
+    rUpper.rotation.z = 0.14;
+    rUpper.scale.set(1.1, 1.16, 1.1);
     rUpper.castShadow = true;
-    this.rightElbowPivot.position.set(0.2, -2.56, 0.14);
+
+    this.rightElbowPivot.position.set(0.28, -2.92, 0.18);
     this.rightShoulderPivot.add(rShoulderBraid, rUpper, this.rightElbowPivot);
 
-    const rLower = new THREE.Mesh(forearmGeo, rootWoodMat);
-    rLower.position.y = -1.32;
-    rLower.scale.set(1.18, 1.22, 1.16);
+    const rLower = new THREE.Mesh(forearmLongGeo, rootWoodMat);
+    rLower.position.y = -1.52;
+    rLower.scale.set(1.15, 1.14, 1.15);
     rLower.castShadow = true;
-    this.rightClubHead = new THREE.Mesh(clubHeadGeo, this.barkMat);
-    this.rightClubHead.position.set(0.06, -2.68, 0.14);
-    this.rightClubHead.scale.set(0.86, 1.32, 0.9);
+
+    this.rightClubHead = new THREE.Mesh(clubHeadGeo, charredWoodMat);
+    this.rightClubHead.position.set(0.08, -3.05, 0.18);
+    this.rightClubHead.scale.set(0.88, 1.38, 0.94);
     this.rightClubHead.castShadow = true;
-    const rMoss = new THREE.Mesh(new THREE.DodecahedronGeometry(0.44, 0), mossMat);
+
+    const rMoss = new THREE.Mesh(new THREE.DodecahedronGeometry(0.46, 0), mossMat);
     this.geometries.push(rMoss.geometry);
-    rMoss.position.set(0.35, -1.75, -0.18);
-    const rThorn = new THREE.Mesh(dorsalSpineGeo, this.barkMat);
-    rThorn.position.set(0.46, -2.05, 0.1);
-    rThorn.rotation.z = -1.1;
-    this.rightElbowPivot.add(rLower, this.rightClubHead, rMoss, rThorn);
+    rMoss.position.set(0.36, -1.95, -0.2);
+
+    const rThorn1 = new THREE.Mesh(dorsalSpineGeo, this.barkMat);
+    rThorn1.position.set(0.5, -1.45, 0.12);
+    rThorn1.rotation.z = -1.18;
+    const rThorn2 = new THREE.Mesh(dorsalSpineGeo, charredWoodMat);
+    rThorn2.position.set(0.44, -2.35, -0.12);
+    rThorn2.rotation.z = -0.95;
+
+    this.rightElbowPivot.add(rLower, this.rightClubHead, rMoss, rThorn1, rThorn2);
 
     for (let f = 0; f < 5; f++) {
       const finger = new THREE.Mesh(fingerGeo, f % 2 === 0 ? rootWoodMat : this.barkMat);
-      const offset = (f - 2) * 0.21;
-      finger.position.set(offset, -3.12, f === 0 ? 0.36 : 0.18 + (f % 2) * 0.08);
-      finger.rotation.x = Math.PI + 0.32 + (f % 2) * 0.15;
-      finger.rotation.z = offset * 0.45;
-      finger.scale.set(1.08, 1.18 + (f % 3) * 0.18, 1.08);
+      const offset = (f - 2) * 0.22;
+      finger.position.set(offset, -3.54, f === 0 ? 0.4 : 0.2 + (f % 2) * 0.08);
+      finger.rotation.x = Math.PI + 0.34 + (f % 2) * 0.16;
+      finger.rotation.z = offset * 0.48;
+      finger.scale.set(1.08, 1.24 + (f % 3) * 0.2, 1.08);
       finger.castShadow = true;
       this.rightElbowPivot.add(finger);
       this.rightFingers.push(finger);
     }
 
-    // 5. Non-Human Bark-Fused Asymmetric Head, Recessed Eye Cavities, Split-Timber Maw & Antler Horns
-    this.headPivot.position.set(-0.08, 3.08, 0.62);
-    this.headPivot.rotation.z = 0.08;
+    // 5. FUSED NON-HUMAN HEAD (Sunk directly forward into upper chest/collar — NOT a head perched on top!)
+    this.headPivot.position.set(0.14, 2.52, 0.98);
+    this.headPivot.rotation.set(0.18, 0, -0.1);
     this.torsoPivot.add(this.headPivot);
 
-    const skullGeo = gnarlGeometry(new THREE.DodecahedronGeometry(0.86, 1), 0.2, 0.3, 1.9);
-    const browGeo = gnarlGeometry(new THREE.BoxGeometry(1.36, 0.38, 0.82, 2, 2, 2), 0.16, 0.18, 4.4);
-    const socketGeo = new THREE.SphereGeometry(0.22, 8, 8);
-    const jawGeo = gnarlGeometry(new THREE.BoxGeometry(0.86, 0.52, 0.78, 2, 2, 2), 0.16, -0.15, 6.7);
-    const toothGeo = new THREE.ConeGeometry(0.065, 0.28, 4);
-    const eyeGeo = new THREE.SphereGeometry(0.115, 8, 8);
-    const neckRootGeo = gnarlGeometry(new THREE.CylinderGeometry(0.72, 0.98, 1.05, 8, 3), 0.18, 0.35, 3.8);
-    this.geometries.push(skullGeo, browGeo, socketGeo, jawGeo, toothGeo, eyeGeo, neckRootGeo);
+    const skullGeo = gnarlGeometry(new THREE.DodecahedronGeometry(0.84, 1), 0.24, 0.35, 1.9);
+    const browGeo = gnarlGeometry(new THREE.BoxGeometry(1.48, 0.38, 0.9, 2, 2, 2), 0.2, 0.22, 4.4);
+    const socketGeo = new THREE.DodecahedronGeometry(0.24, 0);
+    const jawGeo = gnarlGeometry(new THREE.BoxGeometry(0.92, 0.46, 0.96, 2, 2, 2), 0.2, -0.18, 6.7);
+    const toothGeo = new THREE.ConeGeometry(0.062, 0.32, 4);
+    const eyeGeo = new THREE.SphereGeometry(0.1, 8, 8);
+    const collarRootGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.92, 1.18, 1.15, 8, 3),
+      0.24,
+      0.4,
+      3.8,
+    );
+    this.geometries.push(
+      skullGeo,
+      browGeo,
+      socketGeo,
+      jawGeo,
+      toothGeo,
+      eyeGeo,
+      collarRootGeo,
+    );
 
-    const neckIntegration = new THREE.Mesh(neckRootGeo, rootWoodMat);
-    neckIntegration.position.set(0.06, -0.35, -0.26);
-    neckIntegration.rotation.x = 0.28;
-    neckIntegration.castShadow = true;
+    const collarFlesh = new THREE.Mesh(collarRootGeo, rootWoodMat);
+    collarFlesh.position.set(-0.08, -0.12, -0.58);
+    collarFlesh.rotation.x = 0.72;
+    collarFlesh.castShadow = true;
 
     const skull = new THREE.Mesh(skullGeo, this.barkMat);
-    skull.scale.set(0.95, 1.24, 1.12);
+    skull.scale.set(0.94, 0.88, 1.38);
     skull.castShadow = true;
 
-    const brow = new THREE.Mesh(browGeo, rootWoodMat);
-    brow.position.set(0.04, 0.28, 0.44);
-    brow.rotation.set(0.24, 0, -0.09);
+    const brow = new THREE.Mesh(browGeo, charredWoodMat);
+    brow.position.set(0.06, 0.28, 0.48);
+    brow.rotation.set(0.32, 0, -0.16);
     brow.castShadow = true;
 
-    // Deep dark eye sockets concealing subtle recessed crimson eyes
+    // Deeply recessed asymmetrical eye cavities with faint crimson embers buried inside
     const leftSocket = new THREE.Mesh(socketGeo, cavityMat);
-    leftSocket.position.set(-0.3, 0.02, 0.66);
-    leftSocket.scale.set(1.05, 0.82, 0.8);
+    leftSocket.position.set(-0.34, 0.02, 0.74);
+    leftSocket.scale.set(0.85, 1.28, 0.75);
+    leftSocket.rotation.z = 0.24;
+
     const rightSocket = new THREE.Mesh(socketGeo, cavityMat);
-    rightSocket.position.set(0.29, 0.11, 0.66);
-    rightSocket.scale.set(1.22, 0.96, 0.8);
+    rightSocket.position.set(0.32, 0.14, 0.76);
+    rightSocket.scale.set(1.28, 0.76, 0.75);
+    rightSocket.rotation.z = -0.18;
 
     const leftEye = new THREE.Mesh(eyeGeo, this.eyeMat);
-    leftEye.position.set(-0.3, 0.02, 0.72);
-    leftEye.scale.set(0.85, 0.7, 0.65);
-    const rightEye = new THREE.Mesh(eyeGeo, this.eyeMat);
-    rightEye.position.set(0.29, 0.11, 0.73);
-    rightEye.scale.set(1.05, 0.88, 0.68);
+    leftEye.position.set(-0.34, 0.02, 0.77);
+    leftEye.scale.set(0.55, 0.92, 0.5);
 
-    // Split-timber toothed maw
-    this.jawPivot.position.set(0, -0.34, 0.16);
+    const rightEye = new THREE.Mesh(eyeGeo, this.eyeMat);
+    rightEye.position.set(0.32, 0.14, 0.79);
+    rightEye.scale.set(0.92, 0.58, 0.5);
+
+    // Upper jagged timber fangs along split upper jaw
+    for (let t = 0; t < 6; t++) {
+      const tx = (t - 2.5) * 0.145;
+      const upperTooth = new THREE.Mesh(toothGeo, charredWoodMat);
+      upperTooth.position.set(tx, -0.2, 0.86 - Math.abs(t - 2.5) * 0.06);
+      upperTooth.rotation.x = Math.PI + 0.12;
+      upperTooth.scale.setScalar(0.8 + (t % 2) * 0.35);
+      this.headPivot.add(upperTooth);
+    }
+
+    // Hinged Split-Timber Toothed Maw
+    this.jawPivot.position.set(0.02, -0.28, 0.22);
     const jaw = new THREE.Mesh(jawGeo, rootWoodMat);
-    jaw.position.set(0, -0.15, 0.18);
+    jaw.position.set(0, -0.14, 0.34);
     jaw.castShadow = true;
     this.jawPivot.add(jaw);
 
     for (let t = 0; t < 5; t++) {
-      const tx = (t - 2) * 0.14;
+      const tx = (t - 2) * 0.16;
       const tooth = new THREE.Mesh(toothGeo, this.barkMat);
-      tooth.position.set(tx, 0.04, 0.48 - Math.abs(t - 2) * 0.05);
-      tooth.rotation.x = -0.15;
+      tooth.position.set(tx, 0.06, 0.7 - Math.abs(t - 2) * 0.06);
+      tooth.rotation.x = -0.18;
+      tooth.scale.setScalar(0.85 + (t % 3) * 0.24);
       this.jawPivot.add(tooth);
     }
 
     this.headPivot.add(
-      neckIntegration,
+      collarFlesh,
       skull,
       brow,
       leftSocket,
@@ -652,35 +878,98 @@ export class VorgrathModel {
       rightEye,
     );
 
-    // 10 Multi-Directional Jagged Antler-Horn Branches + dry leaf clusters & moss
-    const crownCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0.36, 0.92, -0.2),
-      new THREE.Vector3(0.76, 1.98, 0.24),
-    ]);
-    const crownGeo = new THREE.TubeGeometry(crownCurve, 10, 0.11, 6, false);
-    this.geometries.push(crownGeo);
+    // Asymmetrical Sweeping Antler-Horns & Snapped Dead-Wood Branches (NOT symmetrical crown!)
+    const hornSpecs: Array<{
+      pts: THREE.Vector3[];
+      radius: number;
+      pos: [number, number, number];
+      rot: [number, number, number];
+      withLeaf: boolean;
+    }> = [
+      // Massive sweeping bifurcated left horn
+      {
+        pts: [
+          new THREE.Vector3(0, 0, 0),
+          new THREE.Vector3(-0.75, 0.95, -0.45),
+          new THREE.Vector3(-1.45, 1.95, -0.15),
+          new THREE.Vector3(-1.75, 2.75, 0.35),
+        ],
+        radius: 0.17,
+        pos: [-0.36, 0.35, -0.15],
+        rot: [-0.15, 0.15, 0.28],
+        withLeaf: true,
+      },
+      // Left horn secondary tine
+      {
+        pts: [
+          new THREE.Vector3(0, 0, 0),
+          new THREE.Vector3(-0.52, 0.65, 0.12),
+          new THREE.Vector3(-0.95, 1.15, 0.48),
+        ],
+        radius: 0.11,
+        pos: [-0.72, 0.98, -0.35],
+        rot: [0.1, 0.2, 0.35],
+        withLeaf: false,
+      },
+      // Shorter snapped jagged right horn
+      {
+        pts: [
+          new THREE.Vector3(0, 0, 0),
+          new THREE.Vector3(0.55, 0.72, -0.32),
+          new THREE.Vector3(0.88, 1.25, -0.58),
+        ],
+        radius: 0.16,
+        pos: [0.34, 0.42, -0.1],
+        rot: [-0.25, -0.18, -0.32],
+        withLeaf: false,
+      },
+      // Curved dorsal antler tine sweeping behind skull
+      {
+        pts: [
+          new THREE.Vector3(0, 0, 0),
+          new THREE.Vector3(0.32, 0.85, -0.82),
+          new THREE.Vector3(0.65, 1.48, -1.25),
+        ],
+        radius: 0.12,
+        pos: [0.18, 0.38, -0.35],
+        rot: [-0.35, 0, -0.12],
+        withLeaf: true,
+      },
+      // Low twisted cheek-bough protruding from left side
+      {
+        pts: [
+          new THREE.Vector3(0, 0, 0),
+          new THREE.Vector3(-0.55, 0.28, -0.35),
+          new THREE.Vector3(-1.05, 0.72, -0.62),
+        ],
+        radius: 0.1,
+        pos: [-0.48, 0.12, -0.22],
+        rot: [0, 0.1, 0.42],
+        withLeaf: false,
+      },
+    ];
 
-    for (let i = 0; i < 10; i++) {
-      const branchHolder = new THREE.Group();
-      const side = i < 5 ? -1 : 1;
-      const tier = i % 5;
-      branchHolder.position.set(side * (0.22 + tier * 0.13), 0.44 + (tier % 2) * 0.12, -0.2 + tier * 0.1);
-      branchHolder.rotation.z = side * (0.28 + tier * 0.24);
-      branchHolder.rotation.x = -0.28 + tier * 0.18;
-      branchHolder.scale.set(side, 0.85 + tier * 0.18, 1);
-      const bMesh = new THREE.Mesh(crownGeo, i % 2 === 0 ? rootWoodMat : this.barkMat);
-      bMesh.castShadow = true;
-      branchHolder.add(bMesh);
-      if (tier % 2 === 1) {
-        const leafTuft = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), dryLeafMat);
-        this.geometries.push(leafTuft.geometry);
-        leafTuft.position.set(0.45, 1.32, 0.06);
-        leafTuft.scale.set(1.25, 0.55, 1.1);
-        branchHolder.add(leafTuft);
+    for (let i = 0; i < hornSpecs.length; i++) {
+      const hs = hornSpecs[i];
+      const holder = new THREE.Group();
+      holder.position.set(...hs.pos);
+      holder.rotation.set(...hs.rot);
+      const hCurve = new THREE.CatmullRomCurve3(hs.pts);
+      const hGeo = new THREE.TubeGeometry(hCurve, 10, hs.radius, 6, false);
+      this.geometries.push(hGeo);
+      const hMesh = new THREE.Mesh(hGeo, i % 2 === 0 ? charredWoodMat : rootWoodMat);
+      hMesh.castShadow = true;
+      holder.add(hMesh);
+      if (hs.withLeaf) {
+        const lastPt = hs.pts[hs.pts.length - 1];
+        const tuft = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), dryLeafMat);
+        this.geometries.push(tuft.geometry);
+        tuft.position.set(lastPt.x * 0.72, lastPt.y * 0.72, lastPt.z * 0.72);
+        tuft.scale.set(1.3, 0.55, 1.1);
+        holder.add(tuft);
       }
-      this.headPivot.add(branchHolder);
-      this.crownBranches.push(branchHolder);
+      this.headPivot.add(holder);
+      this.crownBranches.push({ group: holder, baseRotZ: hs.rot[2] });
     }
 
     // 6. THE SMALL TREE (100% ordinary before Cena 2; splits/eyes/arms emerge in Cena 2; tethered forever!)
@@ -706,7 +995,12 @@ export class VorgrathModel {
 
     const hRingGeo = new THREE.RingGeometry(0.75, 1.0, 28);
     const spikeGeo = new THREE.ConeGeometry(0.32, 1.95, 6);
-    const trunkLogGeo = gnarlGeometry(new THREE.CylinderGeometry(0.46, 0.56, 3.6, 8, 3), 0.14, 0.25, 7.1);
+    const trunkLogGeo = gnarlGeometry(
+      new THREE.CylinderGeometry(0.46, 0.56, 3.6, 8, 3),
+      0.14,
+      0.25,
+      7.1,
+    );
     const thornGeo = new THREE.ConeGeometry(0.18, 0.95, 5);
     const waveCrestGeo = new THREE.BoxGeometry(5.5, 1.2, 0.85);
     this.geometries.push(hRingGeo, spikeGeo, trunkLogGeo, thornGeo, waveCrestGeo);
@@ -766,6 +1060,73 @@ export class VorgrathModel {
       this.worldEffectsGroup.add(wg);
       this.wavePool.push(wg);
     }
+
+    // 7b. Pooled 3D Boulder, Extraction Crater, Telegraph Ring & Impact Ring
+    const boulderStoneMat = new THREE.MeshStandardMaterial({
+      color: 0x5c5750,
+      map: textures.stoneAlbedo,
+      bumpMap: textures.stoneBump,
+      bumpScale: 0.14,
+      roughness: 0.94,
+      metalness: 0.04,
+    });
+    const craterPitMat = new THREE.MeshBasicMaterial({
+      color: 0x0b0806,
+      transparent: true,
+      opacity: 0.86,
+      depthWrite: false,
+    });
+    const boulderRingMat = hazardRingMat.clone();
+    const boulderImpactMat = shockMat.clone();
+    this.materials.push(boulderStoneMat, craterPitMat, boulderRingMat, boulderImpactMat);
+
+    const boulderGeo = gnarlGeometry(new THREE.DodecahedronGeometry(1.06, 1), 0.22, 0.25, 11.4);
+    const veinGeo = gnarlGeometry(new THREE.DodecahedronGeometry(0.92, 0), 0.18, 0.35, 3.7);
+    const pitGeo = new THREE.CircleGeometry(1.65, 20);
+    const clodGeo = gnarlGeometry(new THREE.BoxGeometry(0.88, 0.32, 0.65, 2, 1, 2), 0.16, 0.1, 2.5);
+    const targetRingGeo = new THREE.RingGeometry(0.78, 1.0, 32);
+    this.geometries.push(boulderGeo, veinGeo, pitGeo, clodGeo, targetRingGeo);
+
+    this.boulderMesh = new THREE.Mesh(boulderGeo, boulderStoneMat);
+    this.boulderMesh.castShadow = true;
+    this.boulderMesh.receiveShadow = true;
+    const boulderVeins = new THREE.Mesh(veinGeo, this.fissureMat);
+    boulderVeins.scale.set(1.03, 0.96, 1.03);
+    const boulderRootWrap = new THREE.Mesh(clodGeo, rootWoodMat);
+    boulderRootWrap.position.set(0.32, 0.28, -0.25);
+    boulderRootWrap.rotation.set(0.5, 0.4, -0.6);
+    this.boulderGroup.add(this.boulderMesh, boulderVeins, boulderRootWrap);
+    this.boulderGroup.visible = false;
+    this.worldEffectsGroup.add(this.boulderGroup);
+
+    const craterPit = new THREE.Mesh(pitGeo, craterPitMat);
+    craterPit.rotation.x = -Math.PI / 2;
+    craterPit.position.y = 0.03;
+    this.boulderCraterGroup.add(craterPit);
+    for (let c = 0; c < 6; c++) {
+      const angle = (c / 6) * Math.PI * 2 + 0.25;
+      const clod = new THREE.Mesh(clodGeo, soilMat);
+      clod.position.set(Math.cos(angle) * 1.42, 0.1, Math.sin(angle) * 1.42);
+      clod.rotation.y = -angle;
+      clod.castShadow = true;
+      clod.receiveShadow = true;
+      this.boulderCraterGroup.add(clod);
+      this.boulderCraterClods.push({ mesh: clod, angle });
+    }
+    this.boulderCraterGroup.visible = false;
+    this.worldEffectsGroup.add(this.boulderCraterGroup);
+
+    this.boulderTargetRing = new THREE.Mesh(targetRingGeo, boulderRingMat);
+    this.boulderTargetRing.rotation.x = -Math.PI / 2;
+    this.boulderTargetRing.position.y = 0.06;
+    this.boulderTargetRing.visible = false;
+    this.worldEffectsGroup.add(this.boulderTargetRing);
+
+    this.boulderImpactRing = new THREE.Mesh(shockGeo, boulderImpactMat);
+    this.boulderImpactRing.rotation.x = -Math.PI / 2;
+    this.boulderImpactRing.position.y = 0.07;
+    this.boulderImpactRing.visible = false;
+    this.worldEffectsGroup.add(this.boulderImpactRing);
 
     // 8. Pooled Debris InstancedMesh
     const debrisGeo = new THREE.DodecahedronGeometry(0.16, 0);
@@ -919,16 +1280,23 @@ export class VorgrathModel {
       if (child !== this.saplingAnchor) child.visible = bodyVisible;
     });
 
-    const anchorTargetY = lerpNumber(5.95, 2.58, smoothstep(0.0, 1.0, emergence));
-    const anchorTargetX = lerpNumber(0, -1.14, smoothstep(0.2, 1.0, emergence));
-    const anchorTargetZ = lerpNumber(0, -0.46, smoothstep(0.2, 1.0, emergence));
+    // Align pre-cutscene ground sapling flush at y=0 (pelvis 2.62? No: pelvisPivot.y is 0, torsoPivot.y is 3.05 => -9.2 + 0 + 3.05 + 6.15 = 0)
+    const anchorTargetY = lerpNumber(6.15, 2.58, smoothstep(0.0, 1.0, emergence));
+    const anchorTargetX = lerpNumber(-0.05, -1.16, smoothstep(0.2, 1.0, emergence));
+    const anchorTargetZ = lerpNumber(0.06, -0.46, smoothstep(0.2, 1.0, emergence));
     this.saplingAnchor.position.set(anchorTargetX, anchorTargetY, anchorTargetZ);
-    this.saplingAnchor.rotation.z = lerpNumber(0, 0.34, smoothstep(0.25, 1.0, emergence));
+    this.saplingAnchor.rotation.z = lerpNumber(0, 0.36, smoothstep(0.25, 1.0, emergence));
     this.saplingAnchor.rotation.x = lerpNumber(0, -0.18, smoothstep(0.25, 1.0, emergence));
     this.saplingTetherMesh.visible = true;
   }
 
-  spawnDebrisBurst(originX: number, originY: number, originZ: number, count: number, speed: number): void {
+  spawnDebrisBurst(
+    originX: number,
+    originY: number,
+    originZ: number,
+    count: number,
+    speed: number,
+  ): void {
     let spawned = 0;
     for (let i = 0; i < DEBRIS_COUNT && spawned < count; i++) {
       const d = this.debrisState[i];
@@ -993,7 +1361,7 @@ export class VorgrathModel {
     this.shockwaveRing.scale.setScalar(1);
     this.shockwaveRing.visible = true;
     this.shockwaveLife = 1.0;
-    this.spawnDebrisBurst(localX, 0.25, localZ, 52, 5.8);
+    this.spawnDebrisBurst(localX, 0.25, localZ, 56, 5.8);
   }
 
   private updateWrithingRoots(elapsedTime: number, intensity: number): void {
@@ -1026,8 +1394,16 @@ export class VorgrathModel {
       this.saplingRightArmPivot.visible = true;
       this.saplingLeftArmPivot.scale.setScalar(armGrow);
       this.saplingRightArmPivot.scale.setScalar(armGrow);
-      this.saplingLeftArmPivot.rotation.z = lerpNumber(0.95, -0.35 - frame.saplingLunge * 0.25, armGrow);
-      this.saplingRightArmPivot.rotation.z = lerpNumber(-0.95, 0.35 + frame.saplingLunge * 0.25, armGrow);
+      this.saplingLeftArmPivot.rotation.z = lerpNumber(
+        0.95,
+        -0.35 - frame.saplingLunge * 0.25,
+        armGrow,
+      );
+      this.saplingRightArmPivot.rotation.z = lerpNumber(
+        -0.95,
+        0.35 + frame.saplingLunge * 0.25,
+        armGrow,
+      );
       this.saplingLeftArmPivot.rotation.x = lerpNumber(0, 0.52, armGrow);
       this.saplingRightArmPivot.rotation.x = lerpNumber(0, 0.52, armGrow);
     } else {
@@ -1049,7 +1425,9 @@ export class VorgrathModel {
     this.saplingTrunkPivot.rotation.x =
       frame.stage === 'sapling_awakens' ? frame.saplingLunge * 0.28 : 0;
     this.saplingTrunkPivot.rotation.z =
-      frame.stage === 'sapling_awakens' ? Math.sin(elapsedTime * 7) * 0.11 * frame.saplingAwakenProgress : 0;
+      frame.stage === 'sapling_awakens'
+        ? Math.sin(elapsedTime * 7) * 0.11 * frame.saplingAwakenProgress
+        : 0;
     this.saplingHeadPivot.rotation.x = frame.saplingLunge * 0.22;
 
     for (let i = 0; i < this.saplingSurfaceRoots.length; i++) {
@@ -1060,7 +1438,8 @@ export class VorgrathModel {
     const rup = frame.ruptureProgress;
     for (let i = 0; i < this.soilPlates.length; i++) {
       const sp = this.soilPlates[i];
-      const heave = Math.sin(clampNumber(rup * 1.25 - (i % 4) * 0.08, 0, 1) * Math.PI) * 0.85;
+      const heave =
+        Math.sin(clampNumber(rup * 1.25 - (i % 4) * 0.08, 0, 1) * Math.PI) * 0.85;
       const pushOut = rup * 1.15;
       sp.mesh.position.set(
         sp.baseX + Math.cos(sp.angle) * pushOut,
@@ -1088,7 +1467,7 @@ export class VorgrathModel {
 
     if (frame.stage === 'giant_reveal') {
       const p = frame.stageProgress;
-      this.torsoPivot.rotation.x = lerpNumber(0.62, 0.14, smoothstep(0.35, 0.95, p));
+      this.torsoPivot.rotation.x = lerpNumber(0.62, 0.2, smoothstep(0.35, 0.95, p));
       this.leftShoulderPivot.rotation.x = lerpNumber(-1.42, -0.32, smoothstep(0.2, 0.9, p));
       this.rightShoulderPivot.rotation.x = lerpNumber(-1.42, -0.32, smoothstep(0.2, 0.9, p));
       this.leftElbowPivot.rotation.x = lerpNumber(-0.4, -0.75, p);
@@ -1101,21 +1480,24 @@ export class VorgrathModel {
     // 5. Recessed eye cavities & fissures flare, jaw opens, antler horns spread
     this.eyeMat.emissiveIntensity = frame.eyeGlow * 2.45;
     this.fissureMat.emissiveIntensity =
-      0.16 + frame.eyeGlow * 0.72 + frame.roarIntensity * 0.65 + frame.barricadeChannel * 0.6;
-    this.jawPivot.rotation.x = frame.roarIntensity * 0.48;
+      0.22 + frame.eyeGlow * 0.72 + frame.roarIntensity * 0.65 + frame.barricadeChannel * 0.6;
+    this.jawPivot.rotation.x = frame.roarIntensity * 0.52;
 
-    const crownFlare = frame.roarIntensity * 0.36;
+    const crownFlare = frame.roarIntensity * 0.22;
     for (let i = 0; i < this.crownBranches.length; i++) {
-      const side = i < 5 ? -1 : 1;
-      const tier = i % 5;
-      this.crownBranches[i].rotation.z = side * (0.28 + tier * 0.24 + crownFlare);
+      const cb = this.crownBranches[i];
+      cb.group.rotation.z = cb.baseRotZ + (cb.baseRotZ >= 0 ? 1 : -1) * crownFlare;
     }
 
     if (frame.stage === 'full_awakening') {
       const p = frame.stageProgress;
       this.headPivot.rotation.y = lerpNumber(-0.45, 0, smoothstep(0.15, 0.5, p));
-      this.headPivot.rotation.x = lerpNumber(0.22, -0.28 * frame.roarIntensity, smoothstep(0.35, 0.7, p));
-      this.torsoPivot.rotation.x = lerpNumber(0.14, -0.18 * frame.roarIntensity, p);
+      this.headPivot.rotation.x = lerpNumber(
+        0.24,
+        -0.24 * frame.roarIntensity,
+        smoothstep(0.35, 0.7, p),
+      );
+      this.torsoPivot.rotation.x = lerpNumber(0.2, -0.14 * frame.roarIntensity, p);
       this.leftShoulderPivot.rotation.z = lerpNumber(-0.15, -0.85, frame.roarIntensity);
       this.rightShoulderPivot.rotation.z = lerpNumber(0.15, 0.85, frame.roarIntensity);
       this.leftShoulderPivot.rotation.x = lerpNumber(-0.35, -0.65, frame.roarIntensity);
@@ -1131,20 +1513,20 @@ export class VorgrathModel {
         this.rightShoulderPivot.rotation.x = lerpNumber(-0.35, -2.55, lift);
         this.leftShoulderPivot.rotation.z = lerpNumber(-0.15, -0.35, lift);
         this.rightShoulderPivot.rotation.z = lerpNumber(0.15, 0.35, lift);
-        this.torsoPivot.rotation.x = lerpNumber(0.05, -0.26, lift);
-        this.headPivot.rotation.x = lerpNumber(0, -0.22, lift);
+        this.torsoPivot.rotation.x = lerpNumber(0.12, -0.22, lift);
+        this.headPivot.rotation.x = lerpNumber(0.15, -0.18, lift);
       } else if (p < 0.44) {
         const slam = smoothstep(0.31, 0.44, p);
         this.leftShoulderPivot.rotation.x = lerpNumber(-2.55, 0.38, slam);
         this.rightShoulderPivot.rotation.x = lerpNumber(-2.55, 0.38, slam);
-        this.torsoPivot.rotation.x = lerpNumber(-0.26, 0.42, slam);
-        this.headPivot.rotation.x = lerpNumber(-0.22, 0.25, slam);
+        this.torsoPivot.rotation.x = lerpNumber(-0.22, 0.44, slam);
+        this.headPivot.rotation.x = lerpNumber(-0.18, 0.26, slam);
       } else {
         const recover = smoothstep(0.44, 1.0, p);
         this.leftShoulderPivot.rotation.x = lerpNumber(0.38, -0.35, recover);
         this.rightShoulderPivot.rotation.x = lerpNumber(0.38, -0.35, recover);
-        this.torsoPivot.rotation.x = lerpNumber(0.42, 0.08, recover);
-        this.headPivot.rotation.x = lerpNumber(0.25, 0, recover);
+        this.torsoPivot.rotation.x = lerpNumber(0.44, 0.14, recover);
+        this.headPivot.rotation.x = lerpNumber(0.26, 0.12, recover);
       }
     }
 
@@ -1157,22 +1539,22 @@ export class VorgrathModel {
         this.rightShoulderPivot.rotation.x = lerpNumber(-0.35, -2.55, lift);
         this.rightShoulderPivot.rotation.z = lerpNumber(0.2, 0.35, lift);
         this.rightElbowPivot.rotation.x = lerpNumber(-0.6, -0.25, lift);
-        this.torsoPivot.rotation.x = lerpNumber(0, -0.22, lift);
+        this.torsoPivot.rotation.x = lerpNumber(0.14, -0.2, lift);
         this.torsoPivot.rotation.y = lerpNumber(0, -0.32, lift);
       } else {
         const strike = smoothstep(0.58, 0.68, w);
         this.rightShoulderPivot.rotation.x = lerpNumber(-2.55, 0.42, strike);
         this.rightShoulderPivot.rotation.z = lerpNumber(0.35, -0.1, strike);
         this.rightElbowPivot.rotation.x = lerpNumber(-0.25, -0.15, strike);
-        this.torsoPivot.rotation.x = lerpNumber(-0.22, 0.42, strike);
+        this.torsoPivot.rotation.x = lerpNumber(-0.2, 0.42, strike);
         this.torsoPivot.rotation.y = lerpNumber(-0.32, 0.25, strike);
-        this.headPivot.rotation.x = lerpNumber(-0.1, 0.2, strike);
+        this.headPivot.rotation.x = lerpNumber(0.1, 0.24, strike);
       }
     } else if (frame.stage === 'return_to_player') {
       const p = frame.stageProgress;
       this.rightShoulderPivot.rotation.x = lerpNumber(0.42, -0.3, p);
       this.rightShoulderPivot.rotation.z = lerpNumber(-0.1, 0.14, p);
-      this.torsoPivot.rotation.x = lerpNumber(0.42, 0.08, p);
+      this.torsoPivot.rotation.x = lerpNumber(0.42, 0.14, p);
       this.torsoPivot.rotation.y = lerpNumber(0.25, 0, p);
     }
   }
@@ -1213,53 +1595,94 @@ export class VorgrathModel {
     this.fissureMat.emissiveIntensity =
       baseFissure + (ai.state === 'telegraph' ? ai.telegraphProgress * 1.1 : 0);
 
+    // Subtle additive hit flinch on head & torso when struck
+    const hitRecoil = this.hitFlashTimer > 0 ? Math.sin((this.hitFlashTimer / 0.09) * Math.PI) : 0;
+
     if (ai.state === 'pursue') {
       const stride = Math.sin(elapsedTime * (3.6 + ai.phase * 0.45));
+      this.pelvisPivot.position.y = Math.abs(stride) * 0.08;
+      this.pelvisPivot.rotation.set(0, stride * 0.05, -stride * 0.03);
       this.leftLegPivot.rotation.x = stride * 0.38;
       this.rightLegPivot.rotation.x = -stride * 0.38;
-      this.torsoPivot.rotation.x = 0.14 + Math.abs(stride) * 0.07;
-      this.torsoPivot.rotation.y = stride * 0.07;
-      this.torsoPivot.rotation.z = -stride * 0.04;
-      this.headPivot.rotation.set(0.06, -stride * 0.05, 0.08);
+      this.torsoPivot.rotation.x = 0.18 + Math.abs(stride) * 0.07 - hitRecoil * 0.08;
+      this.torsoPivot.rotation.y = stride * 0.08;
+      this.torsoPivot.rotation.z = -stride * 0.05;
+      this.headPivot.rotation.set(0.18 - hitRecoil * 0.18, -stride * 0.06, -0.1);
       this.leftShoulderPivot.rotation.set(-stride * 0.3 - 0.24, 0, -0.16);
-      this.rightShoulderPivot.rotation.set(stride * 0.3 - 0.22, 0, 0.16);
-      this.leftElbowPivot.rotation.x = -0.42;
-      this.rightElbowPivot.rotation.x = -0.38;
-      this.jawPivot.rotation.x = 0.05;
+      this.rightShoulderPivot.rotation.set(stride * 0.28 - 0.18, 0, 0.16);
+      this.leftElbowPivot.rotation.x = -0.45;
+      this.rightElbowPivot.rotation.x = -0.22;
+      this.jawPivot.rotation.x = 0.06 + hitRecoil * 0.18;
     } else if (ai.state === 'phase_shift') {
-      const pulse = Math.sin(clampNumber(ai.stateTimer / Math.max(0.1, ai.stateDuration), 0, 1) * Math.PI);
-      this.torsoPivot.rotation.x = -0.28 * pulse;
-      this.headPivot.rotation.x = -0.34 * pulse;
-      this.jawPivot.rotation.x = 0.55 * pulse;
-      this.leftShoulderPivot.rotation.set(-0.65 * pulse, 0, -0.95 * pulse);
-      this.rightShoulderPivot.rotation.set(-0.65 * pulse, 0, 0.95 * pulse);
+      const p = clampNumber(ai.stateTimer / Math.max(0.1, ai.stateDuration), 0, 1);
+      const pulse = Math.sin(p * Math.PI);
+      if (ai.phase >= 3) {
+        // Phase 3: violent convulsion, kneeling crunch then towering skyward scream
+        const crouch = p < 0.35 ? smoothstep(0, 0.35, p) : 1 - smoothstep(0.35, 0.7, p);
+        this.pelvisPivot.position.y = -0.55 * crouch;
+        this.leftLegPivot.rotation.x = -0.42 * crouch;
+        this.rightLegPivot.rotation.x = -0.42 * crouch;
+        this.torsoPivot.rotation.x = lerpNumber(0.42 * crouch, -0.36, smoothstep(0.35, 0.75, p));
+        this.torsoPivot.rotation.z = Math.sin(elapsedTime * 22) * 0.09 * pulse;
+        this.headPivot.rotation.x = -0.36 * pulse;
+        this.jawPivot.rotation.x = 0.68 * pulse;
+        this.leftShoulderPivot.rotation.set(-1.35 * pulse, 0, -1.15 * pulse);
+        this.rightShoulderPivot.rotation.set(-1.35 * pulse, 0, 1.15 * pulse);
+      } else {
+        // Phase 2: hunched chest-splitting roar & arm spread
+        this.pelvisPivot.position.y = -0.18 * pulse;
+        this.leftLegPivot.rotation.x = -0.16 * pulse;
+        this.rightLegPivot.rotation.x = 0.14 * pulse;
+        this.torsoPivot.rotation.x = -0.26 * pulse;
+        this.torsoPivot.rotation.z = 0;
+        this.headPivot.rotation.x = -0.28 * pulse;
+        this.jawPivot.rotation.x = 0.58 * pulse;
+        this.leftShoulderPivot.rotation.set(-0.65 * pulse, 0, -0.95 * pulse);
+        this.rightShoulderPivot.rotation.set(-0.65 * pulse, 0, 0.95 * pulse);
+      }
       this.fissureMat.emissiveIntensity = 2.8 * pulse + baseFissure;
     } else if (ai.state === 'telegraph' || ai.state === 'execute') {
       const isTelegraph = ai.state === 'telegraph';
       const p = isTelegraph ? ai.telegraphProgress : ai.executeProgress;
-      this.applyAttackLimbPose(ai.currentAttack, isTelegraph, p, elapsedTime);
+      this.applyAttackLimbPose(ai.currentAttack, isTelegraph, p, elapsedTime, ai.boulder.stage);
+      if (hitRecoil > 0) {
+        this.headPivot.rotation.x -= hitRecoil * 0.14;
+        this.jawPivot.rotation.x = Math.max(this.jawPivot.rotation.x, hitRecoil * 0.22);
+      }
     } else if (ai.state === 'recover') {
       const p = clampNumber(ai.stateTimer / Math.max(0.1, ai.stateDuration), 0, 1);
-      this.torsoPivot.rotation.x = lerpNumber(this.torsoPivot.rotation.x, 0.12, p * 0.35);
-      this.torsoPivot.rotation.y = lerpNumber(this.torsoPivot.rotation.y, 0, p * 0.35);
-      this.leftShoulderPivot.rotation.x = lerpNumber(this.leftShoulderPivot.rotation.x, -0.25, p * 0.35);
-      this.rightShoulderPivot.rotation.x = lerpNumber(this.rightShoulderPivot.rotation.x, -0.25, p * 0.35);
-      this.leftShoulderPivot.rotation.z = lerpNumber(this.leftShoulderPivot.rotation.z, -0.14, p * 0.35);
-      this.rightShoulderPivot.rotation.z = lerpNumber(this.rightShoulderPivot.rotation.z, 0.14, p * 0.35);
-      this.leftElbowPivot.rotation.x = lerpNumber(this.leftElbowPivot.rotation.x, -0.4, p * 0.35);
-      this.rightElbowPivot.rotation.x = lerpNumber(this.rightElbowPivot.rotation.x, -0.4, p * 0.35);
-      this.jawPivot.rotation.x = 0.08;
+      const ease = clampNumber(simDt * 6.5 + p * 0.12, 0, 1);
+      this.pelvisPivot.position.y = lerpNumber(this.pelvisPivot.position.y, 0, ease);
+      this.pelvisPivot.rotation.x = lerpNumber(this.pelvisPivot.rotation.x, 0, ease);
+      this.pelvisPivot.rotation.y = lerpNumber(this.pelvisPivot.rotation.y, 0, ease);
+      this.leftLegPivot.rotation.x = lerpNumber(this.leftLegPivot.rotation.x, 0, ease);
+      this.rightLegPivot.rotation.x = lerpNumber(this.rightLegPivot.rotation.x, 0, ease);
+      this.torsoPivot.rotation.x = lerpNumber(this.torsoPivot.rotation.x, 0.16, ease);
+      this.torsoPivot.rotation.y = lerpNumber(this.torsoPivot.rotation.y, 0, ease);
+      this.torsoPivot.rotation.z = lerpNumber(this.torsoPivot.rotation.z, 0, ease);
+      this.headPivot.rotation.x = lerpNumber(this.headPivot.rotation.x, 0.16 - hitRecoil * 0.14, ease);
+      this.headPivot.rotation.y = lerpNumber(this.headPivot.rotation.y, 0, ease);
+      this.leftShoulderPivot.rotation.x = lerpNumber(this.leftShoulderPivot.rotation.x, -0.25, ease);
+      this.rightShoulderPivot.rotation.x = lerpNumber(this.rightShoulderPivot.rotation.x, -0.25, ease);
+      this.leftShoulderPivot.rotation.z = lerpNumber(this.leftShoulderPivot.rotation.z, -0.14, ease);
+      this.rightShoulderPivot.rotation.z = lerpNumber(this.rightShoulderPivot.rotation.z, 0.14, ease);
+      this.leftElbowPivot.rotation.x = lerpNumber(this.leftElbowPivot.rotation.x, -0.42, ease);
+      this.rightElbowPivot.rotation.x = lerpNumber(this.rightElbowPivot.rotation.x, -0.28, ease);
+      this.jawPivot.rotation.x = lerpNumber(this.jawPivot.rotation.x, 0.08, ease);
     }
 
-    // Articulated finger curl on slams vs splay on sweeps/roars
     const fingerCurl =
-      ai.currentAttack === 'root_slam' || ai.currentAttack === 'double_crush'
-        ? Math.PI + 0.65
-        : Math.PI + 0.25;
+      ai.currentAttack === 'root_slam' ||
+      ai.currentAttack === 'double_crush' ||
+      (ai.currentAttack === 'boulder_throw' && ai.boulder.stage === 'lifting')
+        ? Math.PI + 0.68
+        : ai.currentAttack === 'root_grab' && ai.state === 'telegraph'
+          ? Math.PI - 0.15
+          : Math.PI + 0.25;
     for (const f of this.rightFingers) f.rotation.x = fingerCurl;
     for (const f of this.leftFingers) f.rotation.x = fingerCurl;
 
-    this.syncWorldHazards(ai, groundY);
+    this.syncWorldHazards(ai, groundY, simDt);
   }
 
   private applyAttackLimbPose(
@@ -1267,100 +1690,333 @@ export class VorgrathModel {
     isTelegraph: boolean,
     p: number,
     elapsedTime: number,
+    boulderStage: VorgrathAIController['boulder']['stage'],
   ): void {
+    // Baseline neutral stance defaults per frame so leftover tilts never bleed between distinct attacks
+    this.pelvisPivot.position.y = 0;
+    this.pelvisPivot.rotation.set(0, 0, 0);
+    this.leftLegPivot.rotation.set(0, 0, 0);
+    this.rightLegPivot.rotation.set(0, 0, 0);
+    this.torsoPivot.rotation.z = 0;
+    this.headPivot.rotation.set(0.18, 0, -0.1);
+
     switch (attackId) {
-      case 'root_slam':
-      case 'root_lance':
-      case 'root_wave': {
+      case 'root_slam': {
+        // 1. Heavy vertical overhead right-arm crushing slam with deep knee plant
         if (isTelegraph) {
-          this.rightShoulderPivot.rotation.x = lerpNumber(-0.25, -2.5, p);
-          this.rightElbowPivot.rotation.x = lerpNumber(-0.4, -0.15, p);
-          this.torsoPivot.rotation.x = lerpNumber(0.1, -0.24, p);
-          this.jawPivot.rotation.x = lerpNumber(0.05, 0.32, p);
+          this.pelvisPivot.position.y = lerpNumber(0, 0.12, p);
+          this.leftLegPivot.rotation.x = lerpNumber(0, -0.24, p);
+          this.rightLegPivot.rotation.x = lerpNumber(0, 0.22, p);
+          this.torsoPivot.rotation.x = lerpNumber(0.14, -0.26, p);
+          this.torsoPivot.rotation.y = lerpNumber(0, -0.18, p);
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.25, -2.62, p), 0, lerpNumber(0.14, 0.28, p));
+          this.rightElbowPivot.rotation.x = lerpNumber(-0.3, -0.14, p);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.25, 0.22, p), 0, -0.35);
+          this.jawPivot.rotation.x = lerpNumber(0.05, 0.38, p);
         } else {
-          const s = clampNumber(p * 1.8, 0, 1);
-          this.rightShoulderPivot.rotation.x = lerpNumber(-2.5, 0.48, s);
-          this.rightElbowPivot.rotation.x = lerpNumber(-0.15, -0.3, s);
-          this.torsoPivot.rotation.x = lerpNumber(-0.24, 0.44, s);
+          const s = clampNumber(p * 1.9, 0, 1);
+          this.pelvisPivot.position.y = lerpNumber(0.12, -0.42, s);
+          this.leftLegPivot.rotation.x = -0.36 * s;
+          this.rightLegPivot.rotation.x = 0.28 * s;
+          this.torsoPivot.rotation.x = lerpNumber(-0.26, 0.56, s);
+          this.torsoPivot.rotation.y = lerpNumber(-0.18, 0.15, s);
+          this.rightShoulderPivot.rotation.set(lerpNumber(-2.62, 0.54, s), 0, lerpNumber(0.28, -0.08, s));
+          this.rightElbowPivot.rotation.x = lerpNumber(-0.14, -0.26, s);
+          this.leftShoulderPivot.rotation.set(0.32 * s, 0, -0.45);
+          this.jawPivot.rotation.x = lerpNumber(0.38, 0.12, s);
         }
         break;
       }
 
       case 'colossal_sweep': {
+        // 2. Wide horizontal backhand sweep across clearing
         if (isTelegraph) {
-          this.leftShoulderPivot.rotation.z = lerpNumber(-0.14, -1.55, p);
-          this.leftShoulderPivot.rotation.x = lerpNumber(-0.25, -0.78, p);
-          this.leftElbowPivot.rotation.x = lerpNumber(-0.4, -0.1, p);
-          this.torsoPivot.rotation.y = lerpNumber(0, 0.9, p);
+          this.pelvisPivot.position.y = -0.22 * p;
+          this.leftLegPivot.rotation.x = 0.22 * p;
+          this.rightLegPivot.rotation.x = -0.28 * p;
+          this.torsoPivot.rotation.y = lerpNumber(0, 0.96, p);
+          this.torsoPivot.rotation.x = lerpNumber(0.14, 0.28, p);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.25, -0.88, p), 0, lerpNumber(-0.14, -1.62, p));
+          this.leftElbowPivot.rotation.x = lerpNumber(-0.4, -0.08, p);
+          this.rightShoulderPivot.rotation.set(-0.15, 0, 0.52 * p);
+          this.jawPivot.rotation.x = 0.24 * p;
         } else {
-          this.torsoPivot.rotation.y = lerpNumber(0.9, -1.12, p);
-          this.leftShoulderPivot.rotation.z = lerpNumber(-1.55, 0.32, p);
-          this.leftElbowPivot.rotation.x = lerpNumber(-0.1, -0.45, p);
+          this.pelvisPivot.position.y = -0.24;
+          this.leftLegPivot.rotation.x = -0.25;
+          this.rightLegPivot.rotation.x = 0.22;
+          this.torsoPivot.rotation.y = lerpNumber(0.96, -1.18, p);
+          this.torsoPivot.rotation.x = 0.34;
+          this.leftShoulderPivot.rotation.set(-0.78, 0, lerpNumber(-1.62, 0.38, p));
+          this.leftElbowPivot.rotation.x = lerpNumber(-0.08, -0.45, p);
+          this.rightShoulderPivot.rotation.set(0.35 * p, 0, 0.45);
         }
         break;
       }
 
       case 'double_crush': {
+        // 3. Alternating left smash -> heavy right overhead crush with hip weight shift
         if (isTelegraph) {
-          this.leftShoulderPivot.rotation.x = lerpNumber(-0.25, -2.25, p);
-          this.rightShoulderPivot.rotation.x = lerpNumber(-0.25, -1.65, p);
-          this.torsoPivot.rotation.x = lerpNumber(0.1, -0.22, p);
+          this.torsoPivot.rotation.y = lerpNumber(0, 0.28, p);
+          this.torsoPivot.rotation.x = lerpNumber(0.14, -0.22, p);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.25, -2.32, p), 0, -0.22);
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.25, -1.55, p), 0, 0.22);
+          this.leftElbowPivot.rotation.x = -0.22;
+          this.rightElbowPivot.rotation.x = -0.35;
         } else if (p < 0.5) {
           const b1 = p * 2;
-          this.leftShoulderPivot.rotation.x = lerpNumber(-2.25, 0.42, b1);
-          this.rightShoulderPivot.rotation.x = lerpNumber(-1.65, -2.55, b1);
+          this.torsoPivot.rotation.y = lerpNumber(0.28, -0.34, b1);
+          this.torsoPivot.rotation.x = lerpNumber(-0.22, 0.36, b1);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-2.32, 0.45, b1), 0, -0.1);
+          this.rightShoulderPivot.rotation.set(lerpNumber(-1.55, -2.58, b1), 0, 0.26);
+          this.leftLegPivot.rotation.x = -0.26 * b1;
         } else {
           const b2 = (p - 0.5) * 2;
-          this.rightShoulderPivot.rotation.x = lerpNumber(-2.55, 0.5, b2);
-          this.torsoPivot.rotation.x = lerpNumber(-0.15, 0.45, b2);
+          this.torsoPivot.rotation.y = lerpNumber(-0.34, 0.3, b2);
+          this.torsoPivot.rotation.x = lerpNumber(0.36, 0.52, b2);
+          this.leftShoulderPivot.rotation.set(lerpNumber(0.45, -0.25, b2), 0, -0.25);
+          this.rightShoulderPivot.rotation.set(lerpNumber(-2.58, 0.52, b2), 0, 0.08);
+          this.rightLegPivot.rotation.x = -0.32 * b2;
         }
         break;
       }
 
       case 'trunk_charge': {
+        // 4. Low bull-like hunch, head lowered like a battering ram, arms swept back then driving gallop
         if (isTelegraph) {
-          this.torsoPivot.rotation.x = lerpNumber(0.1, 0.52, p);
-          this.headPivot.rotation.x = lerpNumber(0, -0.38, p);
-          this.leftShoulderPivot.rotation.x = lerpNumber(-0.25, 0.55, p);
-          this.rightShoulderPivot.rotation.x = lerpNumber(-0.25, 0.55, p);
+          this.pelvisPivot.position.y = lerpNumber(0, -0.45, p);
+          this.leftLegPivot.rotation.x = lerpNumber(0, -0.42, p);
+          this.rightLegPivot.rotation.x = lerpNumber(0, 0.35, p);
+          this.torsoPivot.rotation.x = lerpNumber(0.14, 0.62, p);
+          this.headPivot.rotation.x = lerpNumber(0.15, -0.42, p);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.25, 0.72, p), 0, -0.42);
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.25, 0.72, p), 0, 0.42);
+          this.jawPivot.rotation.x = 0.28 * p;
         } else {
           const rushStride = Math.sin(elapsedTime * 16);
-          this.torsoPivot.rotation.x = 0.55;
-          this.leftLegPivot.rotation.x = rushStride * 0.55;
-          this.rightLegPivot.rotation.x = -rushStride * 0.55;
-          this.leftShoulderPivot.rotation.x = -0.58;
-          this.rightShoulderPivot.rotation.x = -0.58;
+          this.pelvisPivot.position.y = -0.38 + Math.abs(rushStride) * 0.14;
+          this.torsoPivot.rotation.x = 0.66;
+          this.torsoPivot.rotation.z = rushStride * 0.08;
+          this.headPivot.rotation.x = -0.45;
+          this.leftLegPivot.rotation.x = rushStride * 0.62;
+          this.rightLegPivot.rotation.x = -rushStride * 0.62;
+          this.leftShoulderPivot.rotation.set(-0.54 + rushStride * 0.22, 0, -0.45);
+          this.rightShoulderPivot.rotation.set(-0.54 - rushStride * 0.22, 0, 0.45);
         }
         break;
       }
 
-      case 'root_grab':
+      case 'root_grab': {
+        // 5. Predatory forward lunge with splayed root-claws snatching inward toward player
+        if (isTelegraph) {
+          this.pelvisPivot.position.y = -0.25 * p;
+          this.leftLegPivot.rotation.x = -0.3 * p;
+          this.rightLegPivot.rotation.x = 0.3 * p;
+          this.torsoPivot.rotation.x = lerpNumber(0.14, 0.34, p);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.25, -1.25, p), 0, lerpNumber(-0.14, -0.92, p));
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.25, -1.25, p), 0, lerpNumber(0.14, 0.92, p));
+          this.leftElbowPivot.rotation.x = lerpNumber(-0.4, -0.82, p);
+          this.rightElbowPivot.rotation.x = lerpNumber(-0.25, -0.78, p);
+          this.headPivot.rotation.x = 0.05;
+          this.jawPivot.rotation.x = lerpNumber(0.08, 0.44, p);
+        } else {
+          const snap = clampNumber(p * 1.9, 0, 1);
+          this.pelvisPivot.position.y = lerpNumber(-0.25, -0.08, snap);
+          this.torsoPivot.rotation.x = lerpNumber(0.34, 0.52, snap);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-1.25, -0.68, snap), 0, lerpNumber(-0.92, 0.24, snap));
+          this.rightShoulderPivot.rotation.set(lerpNumber(-1.25, -0.68, snap), 0, lerpNumber(0.92, -0.24, snap));
+          this.leftElbowPivot.rotation.x = lerpNumber(-0.82, -1.08, snap);
+          this.rightElbowPivot.rotation.x = lerpNumber(-0.78, -1.04, snap);
+          this.jawPivot.rotation.x = lerpNumber(0.44, 0.05, snap);
+        }
+        break;
+      }
+
+      case 'boulder_throw': {
+        // 6. Distinct 4-stage boulder animation: plunge & anchor -> rip from soil -> heavy shoulder heave -> torso twist throw
+        if (isTelegraph) {
+          if (p < 0.38) {
+            // Stage A: Bend down & plunge giant right claw deep into soil, left arm braces ground
+            const dig = smoothstep(0, 0.38, p);
+            this.pelvisPivot.position.y = lerpNumber(0, -0.58, dig);
+            this.leftLegPivot.rotation.x = lerpNumber(0, -0.45, dig);
+            this.rightLegPivot.rotation.x = lerpNumber(0, 0.38, dig);
+            this.torsoPivot.rotation.x = lerpNumber(0.16, 0.88, dig);
+            this.torsoPivot.rotation.y = lerpNumber(0, -0.28, dig);
+            this.rightShoulderPivot.rotation.set(lerpNumber(-0.2, -0.68, dig), 0, lerpNumber(0.14, 0.08, dig));
+            this.rightElbowPivot.rotation.x = lerpNumber(-0.28, -0.14, dig);
+            this.leftShoulderPivot.rotation.set(lerpNumber(-0.2, -0.42, dig), 0, lerpNumber(-0.14, -0.48, dig));
+            this.headPivot.rotation.x = lerpNumber(0.18, 0.32, dig);
+            this.jawPivot.rotation.x = lerpNumber(0.08, 0.24, dig);
+          } else if (p < 0.68) {
+            // Stage B: Anchor legs & strain to wrench the boulder up from earth
+            const rip = smoothstep(0.38, 0.68, p);
+            const strainShake = Math.sin(elapsedTime * 34) * 0.035;
+            this.pelvisPivot.position.y = lerpNumber(-0.58, -0.32, rip);
+            this.leftLegPivot.rotation.x = lerpNumber(-0.45, -0.32, rip);
+            this.rightLegPivot.rotation.x = lerpNumber(0.38, 0.25, rip);
+            this.torsoPivot.rotation.x = lerpNumber(0.88, 0.42, rip) + strainShake;
+            this.torsoPivot.rotation.y = lerpNumber(-0.28, -0.42, rip);
+            this.rightShoulderPivot.rotation.set(lerpNumber(-0.68, -1.35, rip), 0, lerpNumber(0.08, 0.36, rip));
+            this.rightElbowPivot.rotation.x = lerpNumber(-0.14, -0.78, rip);
+            this.leftShoulderPivot.rotation.set(-0.55, 0, -0.58);
+            this.jawPivot.rotation.x = lerpNumber(0.24, 0.48, rip);
+          } else {
+            // Stage C: Heavy overhead/shoulder hoist showing boulder's crushing weight
+            const heave = smoothstep(0.68, 1.0, p);
+            this.pelvisPivot.position.y = lerpNumber(-0.32, -0.12, heave);
+            this.leftLegPivot.rotation.x = lerpNumber(-0.32, -0.18, heave);
+            this.rightLegPivot.rotation.x = lerpNumber(0.25, 0.28, heave);
+            this.torsoPivot.rotation.x = lerpNumber(0.42, -0.14, heave);
+            this.torsoPivot.rotation.y = lerpNumber(-0.42, -0.74, heave);
+            this.torsoPivot.rotation.z = lerpNumber(0, -0.16, heave);
+            this.rightShoulderPivot.rotation.set(lerpNumber(-1.35, -2.35, heave), 0, lerpNumber(0.36, 0.56, heave));
+            this.rightElbowPivot.rotation.x = lerpNumber(-0.78, -0.64, heave);
+            this.leftShoulderPivot.rotation.set(lerpNumber(-0.55, -0.95, heave), 0, lerpNumber(-0.58, -0.36, heave));
+            this.headPivot.rotation.x = lerpNumber(0.26, -0.12, heave);
+            this.jawPivot.rotation.x = 0.52;
+          }
+        } else if (p < 0.34) {
+          // Stage D1: Explosive windup coil before release
+          const w = smoothstep(0, 0.34, p);
+          this.torsoPivot.rotation.x = lerpNumber(-0.14, -0.28, w);
+          this.torsoPivot.rotation.y = lerpNumber(-0.74, -0.98, w);
+          this.torsoPivot.rotation.z = -0.18;
+          this.rightShoulderPivot.rotation.set(lerpNumber(-2.35, -2.62, w), 0, 0.62);
+          this.rightElbowPivot.rotation.x = -0.52;
+          this.leftShoulderPivot.rotation.set(-0.98, 0, -0.55);
+          this.jawPivot.rotation.x = 0.56;
+        } else {
+          // Stage D2: Whip torso forward & hurl boulder -> follow-through brace
+          const whip = smoothstep(0.34, 0.64, p);
+          this.pelvisPivot.position.y = lerpNumber(-0.1, -0.3, whip);
+          this.leftLegPivot.rotation.x = lerpNumber(-0.2, 0.34, whip);
+          this.rightLegPivot.rotation.x = lerpNumber(0.28, -0.28, whip);
+          this.torsoPivot.rotation.x = lerpNumber(-0.28, 0.44, whip);
+          this.torsoPivot.rotation.y = lerpNumber(-0.98, 0.58, whip);
+          this.torsoPivot.rotation.z = lerpNumber(-0.18, 0.14, whip);
+          this.rightShoulderPivot.rotation.set(lerpNumber(-2.62, 0.48, whip), 0, lerpNumber(0.62, -0.22, whip));
+          this.rightElbowPivot.rotation.x = lerpNumber(-0.52, -0.18, whip);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.98, 0.38, whip), 0, -0.45);
+          this.jawPivot.rotation.x = lerpNumber(0.56, 0.18, whip);
+          void boulderStage;
+        }
+        break;
+      }
+
+      case 'root_lance': {
+        // 7. Wide braced squat plunging BOTH clenched fists downward into soil to drive sequential spikes forward
+        if (isTelegraph) {
+          this.pelvisPivot.position.y = lerpNumber(0, -0.35, p);
+          this.leftLegPivot.rotation.x = -0.35 * p;
+          this.rightLegPivot.rotation.x = 0.25 * p;
+          this.torsoPivot.rotation.x = lerpNumber(0.14, -0.18, p);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.25, -1.78, p), 0, lerpNumber(-0.14, -0.52, p));
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.25, -1.78, p), 0, lerpNumber(0.14, 0.52, p));
+          this.leftElbowPivot.rotation.x = -0.88 * p;
+          this.rightElbowPivot.rotation.x = -0.88 * p;
+          this.jawPivot.rotation.x = 0.26 * p;
+        } else {
+          const s = clampNumber(p * 2.2, 0, 1);
+          const pulse = Math.sin(p * Math.PI * 4) * 0.08;
+          this.pelvisPivot.position.y = -0.46;
+          this.leftLegPivot.rotation.x = -0.42;
+          this.rightLegPivot.rotation.x = 0.32;
+          this.torsoPivot.rotation.x = lerpNumber(-0.18, 0.64, s) + pulse;
+          this.leftShoulderPivot.rotation.set(lerpNumber(-1.78, 0.34, s), 0, -0.28);
+          this.rightShoulderPivot.rotation.set(lerpNumber(-1.78, 0.34, s), 0, 0.28);
+          this.leftElbowPivot.rotation.x = -0.35;
+          this.rightElbowPivot.rotation.x = -0.35;
+          this.headPivot.rotation.x = 0.34;
+        }
+        break;
+      }
+
+      case 'thorn_rain': {
+        // 8. Arches spine backward, aims antler crown forward & fires rapid volley with shoulder convulsions
+        if (isTelegraph) {
+          this.torsoPivot.rotation.x = lerpNumber(0.14, -0.38, p);
+          this.headPivot.rotation.x = lerpNumber(0.14, -0.48, p);
+          this.jawPivot.rotation.x = lerpNumber(0.05, 0.58, p);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.25, 0.42, p), 0, lerpNumber(-0.14, -1.15, p));
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.25, 0.42, p), 0, lerpNumber(0.14, 1.15, p));
+          this.leftElbowPivot.rotation.x = -0.95 * p;
+          this.rightElbowPivot.rotation.x = -0.95 * p;
+        } else {
+          const snap = clampNumber(p * 2.4, 0, 1);
+          const shake = Math.sin(elapsedTime * 32) * 0.14;
+          this.torsoPivot.rotation.x = lerpNumber(-0.38, 0.28, snap);
+          this.headPivot.rotation.set(lerpNumber(-0.48, 0.26, snap), shake, -0.1);
+          this.jawPivot.rotation.x = 0.54;
+          this.leftShoulderPivot.rotation.set(0.32, 0, -1.05 + shake * 0.5);
+          this.rightShoulderPivot.rotation.set(0.32, 0, 1.05 - shake * 0.5);
+        }
+        break;
+      }
+
       case 'forest_prison': {
+        // 9. Plants legs, sweeps arms wide outward and pulls skyward to erupt prison root cages
         if (isTelegraph) {
-          this.leftShoulderPivot.rotation.x = lerpNumber(-0.25, -1.72, p);
-          this.rightShoulderPivot.rotation.x = lerpNumber(-0.25, -1.72, p);
-          this.torsoPivot.rotation.x = lerpNumber(0.1, -0.2, p);
+          this.pelvisPivot.position.y = -0.28 * p;
+          this.torsoPivot.rotation.x = lerpNumber(0.14, 0.36, p);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.25, -0.78, p), 0, lerpNumber(-0.14, -1.42, p));
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.25, -0.78, p), 0, lerpNumber(0.14, 1.42, p));
+          this.leftElbowPivot.rotation.x = -0.45;
+          this.rightElbowPivot.rotation.x = -0.45;
+          this.jawPivot.rotation.x = 0.3 * p;
         } else {
-          const s = clampNumber(p * 1.7, 0, 1);
-          this.leftShoulderPivot.rotation.x = lerpNumber(-1.72, 0.38, s);
-          this.rightShoulderPivot.rotation.x = lerpNumber(-1.72, 0.38, s);
-          this.torsoPivot.rotation.x = lerpNumber(-0.2, 0.34, s);
+          const erupt = smoothstep(0, 0.55, p);
+          this.pelvisPivot.position.y = lerpNumber(-0.28, 0.08, erupt);
+          this.torsoPivot.rotation.x = lerpNumber(0.36, -0.24, erupt);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.78, -2.35, erupt), 0, lerpNumber(-1.42, -0.42, erupt));
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.78, -2.35, erupt), 0, lerpNumber(1.42, 0.42, erupt));
+          this.headPivot.rotation.x = -0.32 * erupt;
+          this.jawPivot.rotation.x = 0.56 * erupt;
         }
         break;
       }
 
-      case 'thorn_rain':
-      case 'trunk_rain': {
+      case 'root_wave': {
+        // 10. Low asymmetrical side-stance raking right club across the dirt to launch ground root-crest
         if (isTelegraph) {
-          this.headPivot.rotation.x = lerpNumber(0, -0.45, p);
-          this.jawPivot.rotation.x = lerpNumber(0.05, 0.52, p);
-          this.leftShoulderPivot.rotation.z = lerpNumber(-0.14, -0.9, p);
-          this.rightShoulderPivot.rotation.z = lerpNumber(0.14, 0.9, p);
+          this.pelvisPivot.position.y = -0.34 * p;
+          this.leftLegPivot.rotation.x = 0.32 * p;
+          this.rightLegPivot.rotation.x = -0.34 * p;
+          this.torsoPivot.rotation.x = lerpNumber(0.14, 0.32, p);
+          this.torsoPivot.rotation.y = lerpNumber(0, -0.82, p);
+          this.torsoPivot.rotation.z = -0.18 * p;
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.25, 0.38, p), 0, lerpNumber(0.14, 1.24, p));
+          this.rightElbowPivot.rotation.x = -0.25;
+          this.leftShoulderPivot.rotation.set(-0.55 * p, 0, -0.68 * p);
         } else {
-          const shake = Math.sin(elapsedTime * 28) * 0.14;
-          this.headPivot.rotation.y = shake;
-          this.jawPivot.rotation.x = 0.48;
-          this.torsoPivot.rotation.x = -0.2;
+          const rake = clampNumber(p * 1.65, 0, 1);
+          this.pelvisPivot.position.y = -0.36;
+          this.torsoPivot.rotation.x = 0.48;
+          this.torsoPivot.rotation.y = lerpNumber(-0.82, 0.88, rake);
+          this.torsoPivot.rotation.z = lerpNumber(-0.18, 0.18, rake);
+          this.rightShoulderPivot.rotation.set(lerpNumber(0.38, -0.92, rake), 0, lerpNumber(1.24, -0.18, rake));
+          this.rightElbowPivot.rotation.x = -0.18;
+          this.leftShoulderPivot.rotation.set(-0.35, 0, -0.55);
+        }
+        break;
+      }
+
+      case 'trunk_rain': {
+        // 11. Phase 3 skyward summoning channel: raises both arms to canopy & yanks logs down sequentially
+        if (isTelegraph) {
+          this.torsoPivot.rotation.x = lerpNumber(0.14, -0.32, p);
+          this.headPivot.rotation.x = lerpNumber(0.14, -0.44, p);
+          this.leftShoulderPivot.rotation.set(lerpNumber(-0.25, -2.58, p), 0, lerpNumber(-0.14, -0.38, p));
+          this.rightShoulderPivot.rotation.set(lerpNumber(-0.25, -2.58, p), 0, lerpNumber(0.14, 0.38, p));
+          this.leftElbowPivot.rotation.x = -0.22;
+          this.rightElbowPivot.rotation.x = -0.22;
+          this.jawPivot.rotation.x = lerpNumber(0.05, 0.62, p);
+        } else {
+          const cadence = Math.sin(p * Math.PI * 3);
+          this.torsoPivot.rotation.x = -0.22 + cadence * 0.14;
+          this.leftShoulderPivot.rotation.set(-2.2 + cadence * 0.72, 0, -0.45);
+          this.rightShoulderPivot.rotation.set(-2.2 - cadence * 0.72, 0, 0.45);
+          this.headPivot.rotation.x = -0.34;
+          this.jawPivot.rotation.x = 0.56;
         }
         break;
       }
@@ -1371,14 +2027,100 @@ export class VorgrathModel {
   }
 
   private stateCollapsePose(simDt: number, stateTimer: number): void {
-    const t = clampNumber(stateTimer / 1.5, 0, 1);
-    this.giantBodyPivot.position.y = lerpNumber(0, -2.1, t);
-    this.torsoPivot.rotation.x = lerpNumber(this.torsoPivot.rotation.x, 1.38, clampNumber(simDt * 4, 0, 1));
+    // Grounded heavy collapse: knees buckle & torso/arms pitch onto the clearing floor (never sink underground!)
+    const t = clampNumber(stateTimer / 1.85, 0, 1);
+    const kneeBuckle = smoothstep(0.0, 0.45, t);
+    const bodyFall = smoothstep(0.28, 0.92, t);
+    const ease = clampNumber(simDt * 5.2, 0, 1);
+
+    this.root.visible = true;
+    // Keep giantBodyPivot cleanly resting on surface (-0.68 max) so legs, chest & head remain above ground
+    this.giantBodyPivot.position.y = lerpNumber(0, -0.68, bodyFall);
+    this.pelvisPivot.position.y = lerpNumber(0, -0.62, kneeBuckle);
+    this.leftLegPivot.rotation.x = lerpNumber(this.leftLegPivot.rotation.x, -1.18 * kneeBuckle, ease);
+    this.rightLegPivot.rotation.x = lerpNumber(this.rightLegPivot.rotation.x, -1.04 * kneeBuckle, ease);
+    this.torsoPivot.rotation.x = lerpNumber(this.torsoPivot.rotation.x, 1.36 * bodyFall, ease);
+    this.torsoPivot.rotation.z = lerpNumber(this.torsoPivot.rotation.z, 0.16 * bodyFall, ease);
+    this.headPivot.rotation.x = lerpNumber(this.headPivot.rotation.x, 0.38 * bodyFall, ease);
+    this.leftShoulderPivot.rotation.x = lerpNumber(this.leftShoulderPivot.rotation.x, -1.15 * bodyFall, ease);
+    this.rightShoulderPivot.rotation.x = lerpNumber(this.rightShoulderPivot.rotation.x, -1.32 * bodyFall, ease);
+    this.leftShoulderPivot.rotation.z = lerpNumber(this.leftShoulderPivot.rotation.z, -0.48 * bodyFall, ease);
+    this.rightShoulderPivot.rotation.z = lerpNumber(this.rightShoulderPivot.rotation.z, 0.42 * bodyFall, ease);
+    this.jawPivot.rotation.x = lerpNumber(this.jawPivot.rotation.x, 0.22 * bodyFall, ease);
+
     this.eyeMat.emissiveIntensity = lerpNumber(2.45, 0, t);
-    this.fissureMat.emissiveIntensity = lerpNumber(1.2, 0, t);
+    this.fissureMat.emissiveIntensity = lerpNumber(1.2, 0.04, t);
   }
 
-  private syncWorldHazards(ai: VorgrathAIController, groundY: number): void {
+  applyPostVictoryCrackGlow(crackGlow: number): void {
+    const g = clampNumber(crackGlow, 0, 1);
+    this.root.visible = true;
+    this.fissureMat.emissiveIntensity = 0.06 + g * 4.4;
+    this.eyeMat.emissiveIntensity = g * 0.45;
+  }
+
+  private syncWorldHazards(ai: VorgrathAIController, groundY: number, simDt: number): void {
+    // 1. Pooled Boulder Throw visuals (extraction crater -> rising rock -> spinning airborne -> target ring -> impact burst)
+    const b = ai.boulder;
+    if (b.stage !== this.lastBoulderStage) {
+      if (b.stage === 'extracting') {
+        this.spawnDebrisBurst(b.extractX - ai.x, 0.25, b.extractZ - ai.z, 18, 4.2);
+      } else if (b.stage === 'impacted') {
+        this.boulderImpactLife = 1.0;
+        this.boulderImpactRing.position.set(b.x, groundY + 0.08, b.z);
+        this.boulderImpactRing.scale.setScalar(1);
+        this.boulderImpactRing.visible = true;
+        this.spawnDebrisBurst(b.x - ai.x, 0.35, b.z - ai.z, 64, 7.6);
+      }
+      this.lastBoulderStage = b.stage;
+    }
+
+    if (b.active && b.stage !== 'impacted') {
+      this.boulderGroup.visible = true;
+      this.boulderGroup.position.set(b.x, b.y, b.z);
+      this.boulderGroup.rotation.set(b.rotX, ai.lockedFacingYaw * 0.4, b.rotZ);
+      const scalePop = b.stage === 'extracting' ? lerpNumber(0.68, 1.0, b.extractProgress) : 1.0;
+      this.boulderGroup.scale.setScalar(scalePop);
+    } else {
+      this.boulderGroup.visible = false;
+    }
+
+    if (b.active && (b.stage === 'extracting' || b.stage === 'lifting')) {
+      this.boulderCraterGroup.visible = true;
+      this.boulderCraterGroup.position.set(b.extractX, groundY + 0.02, b.extractZ);
+      const clodPush = 0.25 + b.extractProgress * 0.75;
+      for (let c = 0; c < this.boulderCraterClods.length; c++) {
+        const cl = this.boulderCraterClods[c];
+        cl.mesh.position.set(
+          Math.cos(cl.angle) * (1.1 + clodPush * 0.55),
+          0.08 + b.extractProgress * 0.12,
+          Math.sin(cl.angle) * (1.1 + clodPush * 0.55),
+        );
+        cl.mesh.rotation.x = Math.sin(cl.angle) * (0.28 + b.extractProgress * 0.35);
+      }
+    } else {
+      this.boulderCraterGroup.visible = false;
+    }
+
+    if (b.active && b.stage === 'airborne') {
+      this.boulderTargetRing.visible = true;
+      this.boulderTargetRing.position.set(b.targetX, groundY + 0.05, b.targetZ);
+      this.boulderTargetRing.scale.setScalar(b.impactRadius);
+      (this.boulderTargetRing.material as THREE.MeshBasicMaterial).opacity = 0.44;
+    } else {
+      this.boulderTargetRing.visible = false;
+    }
+
+    if (this.boulderImpactLife > 0) {
+      this.boulderImpactLife = Math.max(0, this.boulderImpactLife - simDt * 1.45);
+      const t = 1 - this.boulderImpactLife;
+      this.boulderImpactRing.visible = this.boulderImpactLife > 0;
+      this.boulderImpactRing.scale.setScalar(1.2 + t * 5.2);
+      (this.boulderImpactRing.material as THREE.MeshBasicMaterial).opacity = this.boulderImpactLife * 0.78;
+    } else {
+      this.boulderImpactRing.visible = false;
+    }
+
     if (ai.currentAttack === 'colossal_sweep' && (ai.state === 'telegraph' || ai.state === 'execute')) {
       this.sweepArcMesh.visible = true;
       this.sweepArcMesh.position.set(ai.x, groundY + 0.06, ai.z);
@@ -1404,7 +2146,9 @@ export class VorgrathModel {
 
       if (!h.triggered) {
         const wP = clampNumber(h.warningTimer / Math.max(0.05, h.warningDuration), 0, 1);
-        ringMat.color.setHex(h.kind === 'root_snare' || h.kind === 'prison_ring' ? 0xe0522c : 0xd93822);
+        ringMat.color.setHex(
+          h.kind === 'root_snare' || h.kind === 'prison_ring' ? 0xe0522c : 0xd93822,
+        );
         ringMat.opacity = 0.2 + wP * 0.52;
         vis.spikeGroup.visible = false;
         if (h.kind === 'falling_trunk') {
@@ -1459,6 +2203,12 @@ export class VorgrathModel {
 
   hideAllWorldHazards(): void {
     this.sweepArcMesh.visible = false;
+    this.boulderGroup.visible = false;
+    this.boulderCraterGroup.visible = false;
+    this.boulderTargetRing.visible = false;
+    this.boulderImpactRing.visible = false;
+    this.boulderImpactLife = 0;
+    this.lastBoulderStage = 'inactive';
     for (const h of this.hazardPool) h.group.visible = false;
     for (const p of this.projectilePool) p.visible = false;
     for (const w of this.wavePool) w.visible = false;
@@ -1469,9 +2219,12 @@ export class VorgrathModel {
     this.shockwaveLife = 0;
     this.shockwaveRing.visible = false;
     this.hideAllWorldHazards();
+    this.root.visible = true;
     this.root.rotation.set(0, 0, 0);
+    this.pelvisPivot.position.set(0, 0, 0);
+    this.pelvisPivot.rotation.set(0, 0, 0);
     this.torsoPivot.rotation.set(0, 0, 0);
-    this.headPivot.rotation.set(0, 0, 0.08);
+    this.headPivot.rotation.set(0.18, 0, -0.1);
     this.jawPivot.rotation.set(0, 0, 0);
     this.leftShoulderPivot.rotation.set(0, 0, 0);
     this.rightShoulderPivot.rotation.set(0, 0, 0);
@@ -1481,7 +2234,7 @@ export class VorgrathModel {
     this.rightLegPivot.rotation.set(0, 0, 0);
     this.eyeMat.emissiveIntensity = 0;
     this.saplingEyeMat.emissiveIntensity = 0;
-    this.fissureMat.emissiveIntensity = 0.16;
+    this.fissureMat.emissiveIntensity = 0.22;
     this.saplingEyesGroup.visible = false;
     this.saplingLeftArmPivot.visible = false;
     this.saplingRightArmPivot.visible = false;

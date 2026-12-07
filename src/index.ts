@@ -22,6 +22,10 @@ function bootstrap(): void {
     onSensitivityChange: (value) => engine?.setSensitivity(value),
     onRequestPointerLock: () => engine?.requestPointerLock(),
     onToggleMute: () => engine?.toggleMute(),
+    onResetCampaign: () => engine?.resetCampaign(),
+    onCloseSanctumDialog: () => engine?.closeSanctumDialog(),
+    onReplayVictoryCutscene: () => engine?.replayVictoryCutscene(),
+    onContinueExploring: () => engine?.continueExploring(),
   });
 
   try {

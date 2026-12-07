@@ -4,12 +4,15 @@ import {
   clampCameraDistance,
   clampCameraPitch,
   clampSensitivity,
+  computeCameraAimYaw,
   computeCameraPosition,
   computeCameraRelativeMoveDirection,
   dampAngle,
   dampNumber,
   normalizeAngle,
+  pointHitsObstacle,
   resolveCircleObstacles,
+  steerAroundObstacles,
   terrainHeightAt,
 } from '../game/math';
 import { InputState } from '../game/input/InputManager';
@@ -49,6 +52,15 @@ describe('ECLIPSE Stage 1 — Camera-relative movement & normalization', () => {
     const dir = computeCameraRelativeMoveDirection({ forward: 1, right: 0 }, Math.PI);
     expect(dir.x).toBeCloseTo(0, 5);
     expect(dir.z).toBeCloseTo(1, 5);
+  });
+
+  it('aligns character aim yaw strictly with camera forward look vector', () => {
+    const samples = [0, Math.PI / 2, Math.PI, -Math.PI / 2, 0.73, -2.1];
+    for (const camYaw of samples) {
+      const aimYaw = computeCameraAimYaw(camYaw);
+      expect(Math.sin(aimYaw)).toBeCloseTo(-Math.sin(camYaw), 6);
+      expect(Math.cos(aimYaw)).toBeCloseTo(-Math.cos(camYaw), 6);
+    }
   });
 });
 
@@ -106,6 +118,23 @@ describe('ECLIPSE Stage 1 — Collisions & terrain continuity', () => {
     const resolved = resolveCircleObstacles(90, 0, 0.45, [], 56);
     const dist = Math.hypot(resolved.x, resolved.z);
     expect(dist).toBeLessThanOrEqual(56 - 0.45 + 1e-5);
+  });
+
+  it('steers smoothly around blocking obstacles without clipping or teleporting', () => {
+    let x = 0;
+    let z = -3.2;
+    let sign: 1 | -1 = 1;
+    const blockingPillar: WorldObstacle[] = [{ kind: 'circle', id: 'p', x: 0, z: 0, radius: 1.0 }];
+    for (let i = 0; i < 65; i++) {
+      const step = steerAroundObstacles(x, z, 0, 3.2, 0.14, 0.45, blockingPillar, 50, sign);
+      expect(step.moved).toBeLessThanOrEqual(0.141);
+      expect(pointHitsObstacle(step.x, step.z, 0.44, blockingPillar, 50)).toBe(false);
+      x = step.x;
+      z = step.z;
+      sign = step.chosenSign;
+      if (Math.hypot(0 - x, 3.2 - z) < 0.25) break;
+    }
+    expect(Math.hypot(0 - x, 3.2 - z)).toBeLessThan(0.35);
   });
 
   it('keeps spawn plaza grounded and terrain finite everywhere', () => {

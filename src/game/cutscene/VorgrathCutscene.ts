@@ -36,7 +36,7 @@ export const STAGE_DURATIONS: Record<Exclude<CutsceneStage, 'idle' | 'combat_act
   full_awakening: 2.9,
   arena_closure: 3.4,
   cinematic_slam: 1.55,
-  title_card: 2.65,
+  title_card: 3.45,
   return_to_player: 1.2,
 };
 
@@ -115,6 +115,8 @@ export class VorgrathCutsceneController {
   private channelFiredThisRun = false;
   private barricadeSlamFiredThisRun = false;
   private barricadeLandedThisRun = false;
+  private titleBeat2Fired = false;
+  private titleBeat3Fired = false;
 
   // Preserved gameplay camera reference for clean return
   private savedGameplayCamera: CutsceneCameraPose = {
@@ -182,6 +184,8 @@ export class VorgrathCutsceneController {
     this.channelFiredThisRun = false;
     this.barricadeSlamFiredThisRun = false;
     this.barricadeLandedThisRun = false;
+    this.titleBeat2Fired = false;
+    this.titleBeat3Fired = false;
     return true;
   }
 
@@ -211,6 +215,8 @@ export class VorgrathCutsceneController {
     this.roarFiredThisRun = false;
     this.channelFiredThisRun = false;
     this.barricadeSlamFiredThisRun = false;
+    this.titleBeat2Fired = false;
+    this.titleBeat3Fired = false;
     this.stageElapsed = 0;
     if (replayCutscene) {
       this.hasTriggeredOnce = false;
@@ -237,6 +243,8 @@ export class VorgrathCutsceneController {
       barricadeSlam: boolean;
       barricadeLanded: boolean;
       slamImpact: boolean;
+      titleBeat2: boolean;
+      titleBeat3: boolean;
       combatStarted: boolean;
     };
   } {
@@ -247,6 +255,8 @@ export class VorgrathCutsceneController {
     let barricadeSlam = false;
     let barricadeLanded = false;
     let slamImpact = false;
+    let titleBeat2 = false;
+    let titleBeat3 = false;
     let combatStarted = false;
 
     if (this.stage !== 'idle' && this.stage !== 'combat_active') {
@@ -278,6 +288,18 @@ export class VorgrathCutsceneController {
         slamImpact = true;
       }
 
+      if (this.stage === 'title_card') {
+        const titleP = this.stageElapsed / duration;
+        if (!this.titleBeat2Fired && titleP >= 0.24) {
+          this.titleBeat2Fired = true;
+          titleBeat2 = true;
+        }
+        if (!this.titleBeat3Fired && titleP >= 0.48) {
+          this.titleBeat3Fired = true;
+          titleBeat3 = true;
+        }
+      }
+
       if (this.stageElapsed >= duration) {
         this.stageElapsed -= duration;
         const nextIdx = CUTSCENE_STAGE_ORDER.indexOf(this.stage) + 1;
@@ -299,6 +321,8 @@ export class VorgrathCutsceneController {
         barricadeSlam,
         barricadeLanded,
         slamImpact,
+        titleBeat2,
+        titleBeat3,
         combatStarted,
       },
     };
@@ -318,7 +342,7 @@ export class VorgrathCutsceneController {
     if (this.stage === 'cinematic_slam') {
       timeScale = this.stageElapsed >= 0.92 ? 0.14 : 1.0;
     } else if (this.stage === 'title_card') {
-      timeScale = p < 0.8 ? 0.14 : lerpNumber(0.14, 0.65, (p - 0.8) / 0.2);
+      timeScale = p < 0.82 ? 0.14 : lerpNumber(0.14, 0.65, (p - 0.82) / 0.18);
     } else if (this.stage === 'return_to_player') {
       timeScale = lerpNumber(0.65, 1.0, smoothstep(0, 0.75, p));
     }

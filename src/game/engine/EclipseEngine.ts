@@ -6,10 +6,12 @@ import {
   clampCameraPitch,
   clampNumber,
   clampSensitivity,
+  computeCameraAimYaw,
   computeCameraPosition,
   computeCameraRelativeMoveDirection,
   dampAngle,
   dampNumber,
+  lerpNumber,
   normalizeAngle,
   resolveCircleObstacles,
   terrainHeightAt,
@@ -24,11 +26,24 @@ import {
   type CutsceneFrameState,
   type CutsceneStage,
 } from '../cutscene/VorgrathCutscene';
+import {
+  PostVictoryCutsceneController,
+  type EndingRevealState,
+  type PantheonCardState,
+  type PostVictoryFrameState,
+} from '../cutscene/PostVictoryCutscene';
+import {
+  PlayerIdleInteractionController,
+  type IdleInteractionStage,
+} from '../player/PlayerIdleInteraction';
+import { BiomeShowcaseVistas } from '../world/BiomeShowcaseVistas';
 import { PlayerCombatState, isAttackState } from '../combat/CombatSystem';
 import { RitualSystem } from '../combat/RitualSystem';
 import { StoneGuardianRenderer } from '../entities/StoneGuardianRenderer';
 import { VorgrathAIController } from '../boss/VorgrathAI';
 import { SoundEngine } from '../audio/SoundEngine';
+
+export type PantheonCardSnapshot = PantheonCardState;
 
 export interface HudSnapshot {
   screenState: GameScreenState;
@@ -45,10 +60,13 @@ export interface HudSnapshot {
   playerMaxStamina: number;
   bossName: string;
   bossTitle: string;
+  bossFullName: string;
   bossPhaseLabel: string;
   bossHp: number;
   bossMaxHp: number;
   bossHudVisible: boolean;
+  deathCount: number;
+  deathFadeAmount: number;
   cutsceneStage: CutsceneStage;
   isPlayingCutscene: boolean;
   letterboxAmount: number;
@@ -63,6 +81,20 @@ export interface HudSnapshot {
   nearAltar: boolean;
   isChannelingRitual: boolean;
   ritualCompleted: boolean;
+  sanctumPromptVisible: boolean;
+  sanctumPromptText: string;
+  sanctumDialogOpen: boolean;
+  sanctumTitle: string;
+  sanctumStatusLabel: string;
+  sanctumBody: string;
+  vorgrathDefeatedInCampaign: boolean;
+  victoryCutsceneSeen: boolean;
+  victoryToastText: string;
+  pantheonCard: PantheonCardSnapshot;
+  blackoutOpacity: number;
+  endingReveal: EndingRevealState;
+  idleSecretActive: boolean;
+  idleSecretStage: IdleInteractionStage;
 }
 
 export interface EclipseEngineOptions {
@@ -102,8 +134,11 @@ export class EclipseEngine {
   private readonly vorgrath: VorgrathModel;
   private readonly vorgrathAI = new VorgrathAIController();
   private readonly cutscene = new VorgrathCutsceneController();
+  private readonly postVictoryCutscene = new PostVictoryCutsceneController();
+  private readonly idleInteraction = new PlayerIdleInteractionController();
   private readonly combat = new PlayerCombatState();
   readonly ritual = new RitualSystem();
+  private readonly biomeVistas: BiomeShowcaseVistas;
   private readonly stoneGuardians: StoneGuardianRenderer;
   private readonly sound = new SoundEngine();
   private readonly input: InputManager;
@@ -119,6 +154,7 @@ export class EclipseEngine {
   private playerYaw = GAME_CONFIG.player.spawnYaw;
   private prevPlayerYaw = GAME_CONFIG.player.spawnYaw;
   private velX = 0;
+  private velY = 0;
   private velZ = 0;
 
   // Camera orbit state
@@ -133,13 +169,26 @@ export class EclipseEngine {
   private camFollowZ = GAME_CONFIG.player.spawnZ;
   private sensitivity = GAME_CONFIG.camera.defaultSensitivity;
 
-  // Juice / timing state
+  // Juice / timing / campaign persistence state
   private impactShakeBoost = 0;
   private hitstopTimer = 0;
   private pendingEndOutcome: 'victory' | 'defeat' | null = null;
   private endStateTimer = 0;
+  private deathSequenceTimer = 0;
+  private deathFadeAmount = 0;
+  private deathCamStartPos = { x: 0, y: 2.2, z: 0 };
   private outcome: 'victory' | 'defeat' | null = null;
   private latestFrame: CutsceneFrameState = this.cutscene.getFrameState();
+  private latestPostVictoryFrame: PostVictoryFrameState = this.postVictoryCutscene.getFrameState();
+  private deathCount = 0;
+  private deathRecordedThisLife = false;
+  private vorgrathDefeatedInCampaign = false;
+  private victoryCutsceneSeen = false;
+  private sanctumDialogOpen = false;
+  private victoryToastText = '';
+  private victoryToastTimer = 0;
+  private lastIdleJumpVelY = 0;
+  private lastIdleStage: IdleInteractionStage = 'inactive';
 
   // Lifecycle state
   private screenState: GameScreenState = 'title';
@@ -147,6 +196,10 @@ export class EclipseEngine {
   private elapsedTime = 0;
   private lastTimestamp = performance.now();
   private lastHudPushTime = 0;
+  private lastPushedHp = -1;
+  private lastPushedStamina = -1;
+  private lastPushedAction = '';
+  private lastPushedDeaths = -1;
   private frameId = 0;
   private disposed = false;
   private hasUserGesture = false;
@@ -253,14 +306,26 @@ export class EclipseEngine {
     this.world = new DarkFantasyWorld(this.textures);
     this.scene.add(this.world.group);
 
+    const campaign = this.loadCampaignState();
+    this.deathCount = campaign.deathCount;
+    this.vorgrathDefeatedInCampaign = campaign.vorgrathDefeatedInCampaign;
+    this.victoryCutsceneSeen = campaign.victoryCutsceneSeen;
+    this.world.updateSanctumState(this.vorgrathDefeatedInCampaign, 0);
+
+    this.ritual.enableRuinPatrolMode();
     this.stoneGuardians = new StoneGuardianRenderer(this.textures);
-    this.stoneGuardians.sync(this.ritual, 0, 0);
+    this.stoneGuardians.group.visible = true;
+    this.stoneGuardians.sync(this.ritual, 0, 0, 0);
     this.scene.add(this.stoneGuardians.group);
+
+    this.biomeVistas = new BiomeShowcaseVistas(this.textures);
+    this.scene.add(this.biomeVistas.group);
 
     this.warrior = new WarriorModel(this.textures);
     this.warrior.root.position.set(this.playerX, this.playerY, this.playerZ);
     this.warrior.root.rotation.y = this.playerYaw;
     this.scene.add(this.warrior.root);
+    this.scene.add(this.warrior.worldEffectsGroup);
 
     const arenaY = terrainHeightAt(GAME_CONFIG.boss.arenaX, GAME_CONFIG.boss.arenaZ);
     this.vorgrath = new VorgrathModel(this.textures);
@@ -283,6 +348,7 @@ export class EclipseEngine {
       onResetPlayer: () => this.resetPlayerPosition(),
       onResetCamera: () => this.resetCamera(),
       onDodge: () => this.handleDodgeInput(),
+      onJump: () => this.handleJumpInput(),
       onLightAttack: () => this.handleAttackInput('light'),
       onHeavyAttack: () => this.handleAttackInput('heavy'),
       onInteract: () => this.handleInteractInput(),
@@ -353,9 +419,17 @@ export class EclipseEngine {
     this.outcome = null;
     this.pendingEndOutcome = null;
     this.endStateTimer = 0;
+    this.deathSequenceTimer = 0;
+    this.deathFadeAmount = 0;
+    this.deathRecordedThisLife = false;
+    this.sanctumDialogOpen = false;
+    this.victoryToastText = '';
+    this.victoryToastTimer = 0;
     this.combat.reset();
-    this.ritual.reset();
-    this.stoneGuardians.sync(this.ritual, 0, 0);
+    this.warrior.resetPose();
+    this.ritual.enableRuinPatrolMode();
+    this.stoneGuardians.group.visible = true;
+    this.stoneGuardians.sync(this.ritual, this.elapsedTime, 0, 0);
     this.vorgrathAI.reset(true);
     this.vorgrath.resetEncounter();
     this.vorgrath.root.position.set(
@@ -364,14 +438,36 @@ export class EclipseEngine {
       GAME_CONFIG.boss.arenaZ,
     );
     this.world.updateBarricades(0, false, false);
+    this.world.updateGroundCracks(0, 0);
+    this.world.updateSanctumState(this.vorgrathDefeatedInCampaign, this.elapsedTime);
     this.cutscene.resetForRespawn(true);
+    this.postVictoryCutscene.reset();
+    this.idleInteraction.resetAll();
+    this.lastIdleStage = 'inactive';
+    this.lastIdleJumpVelY = 0;
+    this.biomeVistas.sync(this.postVictoryCutscene.getFrameState(), this.elapsedTime, 0);
+    this.restoreDefaultAtmosphere();
     this.sound.setCombatMusicActive(false);
+    this.sound.setDeathDimFactor(0);
+    this.sound.setCutsceneFade(1);
     this.latestFrame = this.cutscene.getFrameState();
+    this.latestPostVictoryFrame = this.postVictoryCutscene.getFrameState();
     this.input.setCutsceneLocked(false);
 
     this.resetPlayerPosition();
     this.resetCamera();
     this.setScreenState('title');
+  }
+
+  resetCampaign(): void {
+    if (this.disposed) return;
+    this.deathCount = 0;
+    this.vorgrathDefeatedInCampaign = false;
+    this.victoryCutsceneSeen = false;
+    this.deathRecordedThisLife = false;
+    this.saveCampaignState();
+    this.returnToTitle();
+    this.startGame(true);
   }
 
   retryEncounter(): void {
@@ -380,14 +476,30 @@ export class EclipseEngine {
     this.outcome = null;
     this.pendingEndOutcome = null;
     this.endStateTimer = 0;
+    this.deathSequenceTimer = 0;
+    this.deathFadeAmount = 0;
     this.hitstopTimer = 0;
     this.impactShakeBoost = 0;
+    this.deathRecordedThisLife = false;
+    this.sanctumDialogOpen = false;
+    this.victoryToastText = '';
+    this.victoryToastTimer = 0;
+    this.velY = 0;
     this.combat.reset();
+    this.warrior.resetPose();
+    this.idleInteraction.resetAll();
+    this.lastIdleStage = 'inactive';
+    this.lastIdleJumpVelY = 0;
+    this.sound.setDeathDimFactor(0);
+    this.sound.setCutsceneFade(1);
+    this.postVictoryCutscene.reset();
+    this.biomeVistas.sync(this.postVictoryCutscene.getFrameState(), this.elapsedTime, 0);
+    this.restoreDefaultAtmosphere();
+    this.latestPostVictoryFrame = this.postVictoryCutscene.getFrameState();
 
     if (wasVictory || !this.cutscene.triggered) {
-      // Fresh encounter from spawn plaza
-      this.ritual.reset();
-      this.stoneGuardians.sync(this.ritual, 0, 0);
+      // Fresh encounter from spawn plaza with Ruin Guardians active
+      this.ritual.enableRuinPatrolMode();
       this.vorgrathAI.reset(true);
       this.vorgrath.resetEncounter();
       this.vorgrath.root.position.set(
@@ -396,14 +508,13 @@ export class EclipseEngine {
         GAME_CONFIG.boss.arenaZ,
       );
       this.world.updateBarricades(0, false, false);
+      this.world.updateGroundCracks(0, 0);
       this.cutscene.resetForRespawn(true);
       this.sound.setCombatMusicActive(false);
       this.resetPlayerPosition();
     } else {
       // Respawn inside the clearing north of the south barricade directly into boss combat
-      this.ritual.ritualCompleted = true;
-      this.ritual.soulsCollected = this.ritual.totalSouls;
-      this.stoneGuardians.sync(this.ritual, this.elapsedTime, 1);
+      this.ritual.enableRuinPatrolMode();
 
       this.playerX = 0;
       this.playerZ = -15.4;
@@ -411,6 +522,7 @@ export class EclipseEngine {
       this.playerYaw = Math.PI;
       this.prevPlayerYaw = this.playerYaw;
       this.velX = 0;
+      this.velY = 0;
       this.velZ = 0;
       this.warrior.root.position.set(this.playerX, this.playerY, this.playerZ);
       this.warrior.root.rotation.y = this.playerYaw;
@@ -422,9 +534,13 @@ export class EclipseEngine {
       this.vorgrath.syncFromAI(this.vorgrathAI, arenaY, this.elapsedTime, 0);
       this.cutscene.resetForRespawn(false);
       this.world.updateBarricades(1, true, false);
+      this.world.updateGroundCracks(1, 0);
       this.sound.setCombatMusicActive(true);
     }
 
+    this.stoneGuardians.group.visible = true;
+    this.stoneGuardians.sync(this.ritual, this.elapsedTime, 0, 0);
+    this.world.updateSanctumState(this.vorgrathDefeatedInCampaign, this.elapsedTime);
     this.latestFrame = this.cutscene.getFrameState();
     this.input.setCutsceneLocked(false);
     this.camFollowX = this.playerX;
@@ -436,10 +552,86 @@ export class EclipseEngine {
 
   togglePause(): void {
     if (this.disposed || this.screenState === 'title' || this.screenState === 'gameover') return;
+    if (this.sanctumDialogOpen) {
+      this.closeSanctumDialog();
+      return;
+    }
+    if (this.pendingEndOutcome === 'defeat' || this.postVictoryCutscene.isPlaying) return;
+    this.interruptIdleSecretIfNeeded(true);
     if (this.screenState === 'playing') {
+      this.combat.setBlockDesired(false);
       this.setScreenState('paused');
     } else {
       this.resumeGame();
+    }
+  }
+
+  closeSanctumDialog(): void {
+    if (!this.sanctumDialogOpen) return;
+    this.sanctumDialogOpen = false;
+    this.idleInteraction.recordAction(true);
+    this.pushHudSnapshot(true);
+  }
+
+  continueExploring(): void {
+    if (this.disposed || !this.postVictoryCutscene.isEndingScreen) return;
+    this.unlockAudioOnGesture();
+    this.postVictoryCutscene.finishToExplore();
+    this.victoryCutsceneSeen = true;
+    this.saveCampaignState();
+    this.latestPostVictoryFrame = this.postVictoryCutscene.getFrameState();
+    this.biomeVistas.sync(this.latestPostVictoryFrame, this.elapsedTime, 0);
+    this.restoreDefaultAtmosphere();
+    this.sound.setCutsceneFade(1);
+    this.input.setCutsceneLocked(false);
+    this.camera.fov = GAME_CONFIG.camera.fov;
+    this.camera.updateProjectionMatrix();
+    this.camFollowX = this.playerX;
+    this.camFollowY = this.playerY + GAME_CONFIG.camera.targetOffsetY;
+    this.camFollowZ = this.playerZ;
+    this.idleInteraction.recordAction(true);
+    this.victoryToastText = `VORGRATH PURIFICADO · Caminho norte ao ${GAME_CONFIG.landmark.name} aberto`;
+    this.victoryToastTimer = 6.0;
+    this.pushHudSnapshot(true);
+  }
+
+  replayVictoryCutscene(): void {
+    if (this.disposed || !this.victoryCutsceneSeen) return;
+    this.unlockAudioOnGesture();
+    this.sanctumDialogOpen = false;
+    this.interruptIdleSecretIfNeeded(true);
+    if (this.screenState === 'paused') {
+      this.setScreenState('playing');
+    }
+    if (this.screenState !== 'playing') return;
+
+    if (this.postVictoryCutscene.isEndingScreen) {
+      this.postVictoryCutscene.reset();
+    }
+    this.sound.setCutsceneFade(1);
+
+    const currentCamPos = computeCameraPosition(
+      { x: this.camFollowX, y: this.camFollowY, z: this.camFollowZ },
+      this.camYaw,
+      this.camPitch,
+      this.camDist,
+      terrainHeightAt,
+      GAME_CONFIG.camera.minTerrainClearance,
+    );
+    const arenaY = terrainHeightAt(GAME_CONFIG.boss.arenaX, GAME_CONFIG.boss.arenaZ);
+    const started = this.postVictoryCutscene.start(
+      {
+        position: currentCamPos,
+        lookAt: { x: this.camFollowX, y: this.camFollowY, z: this.camFollowZ },
+        fov: GAME_CONFIG.camera.fov,
+      },
+      { x: this.vorgrathAI.x, y: arenaY, z: this.vorgrathAI.z },
+      { x: this.playerX, y: this.playerY, z: this.playerZ },
+    );
+    if (started) {
+      this.latestPostVictoryFrame = this.postVictoryCutscene.getFrameState();
+      this.input.setCutsceneLocked(true);
+      this.pushHudSnapshot(true);
     }
   }
 
@@ -451,13 +643,17 @@ export class EclipseEngine {
   }
 
   resetPlayerPosition(): void {
-    if (this.latestFrame.isPlayingCutscene) return;
+    if (this.latestFrame.isPlayingCutscene || this.latestPostVictoryFrame.isPlaying) return;
+    this.idleInteraction.resetAll();
+    this.lastIdleStage = 'inactive';
+    this.lastIdleJumpVelY = 0;
     this.playerX = GAME_CONFIG.player.spawnX;
     this.playerZ = GAME_CONFIG.player.spawnZ;
     this.playerY = terrainHeightAt(this.playerX, this.playerZ);
     this.playerYaw = GAME_CONFIG.player.spawnYaw;
     this.prevPlayerYaw = this.playerYaw;
     this.velX = 0;
+    this.velY = 0;
     this.velZ = 0;
 
     this.warrior.root.position.set(this.playerX, this.playerY, this.playerZ);
@@ -470,7 +666,8 @@ export class EclipseEngine {
   }
 
   resetCamera(): void {
-    if (this.latestFrame.isPlayingCutscene) return;
+    if (this.latestFrame.isPlayingCutscene || this.latestPostVictoryFrame.isPlaying) return;
+    this.interruptIdleSecretIfNeeded(true);
     this.targetCamYaw = GAME_CONFIG.camera.defaultYaw;
     this.targetCamPitch = GAME_CONFIG.camera.defaultPitch;
     this.targetCamDist = GAME_CONFIG.camera.defaultDistance;
@@ -492,9 +689,46 @@ export class EclipseEngine {
     this.input.requestPointerLock();
   }
 
+  private isGameplayInputBlocked(): boolean {
+    return (
+      this.screenState !== 'playing' ||
+      this.latestFrame.controlsLocked ||
+      this.latestPostVictoryFrame.controlsLocked ||
+      this.pendingEndOutcome === 'defeat' ||
+      this.sanctumDialogOpen
+    );
+  }
+
+  private interruptIdleSecretIfNeeded(fromInput = true): void {
+    const groundY = terrainHeightAt(this.playerX, this.playerZ);
+    const wasAirborne = this.idleInteraction.isActive && this.playerY > groundY + 0.04;
+    const preservedVelY = this.lastIdleJumpVelY;
+    this.idleInteraction.recordAction(fromInput);
+    this.lastIdleStage = 'inactive';
+    this.lastIdleJumpVelY = 0;
+    if (wasAirborne && this.combat.jumpState === 'grounded') {
+      this.combat.jumpState = 'airborne';
+      this.combat.actionState = 'jumping';
+      this.velY = preservedVelY;
+      this.combat.verticalVelocity = preservedVelY;
+    }
+    this.camera.rotation.z = 0;
+  }
+
+  private restoreDefaultAtmosphere(): void {
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.setHex(GAME_CONFIG.atmosphere.fogHex);
+    }
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setHex(GAME_CONFIG.atmosphere.fogHex);
+      this.scene.fog.density = GAME_CONFIG.atmosphere.fogDensity;
+    }
+  }
+
   private handleDodgeInput(): void {
-    if (this.screenState !== 'playing' || this.latestFrame.controlsLocked) return;
+    if (this.isGameplayInputBlocked()) return;
     this.unlockAudioOnGesture();
+    this.interruptIdleSecretIfNeeded(true);
     const axes = this.input.state.getMoveAxes();
     const dir = computeCameraRelativeMoveDirection(axes, this.camYaw);
     const dodgeX = dir.x !== 0 || dir.z !== 0 ? dir.x : Math.sin(this.playerYaw);
@@ -503,56 +737,59 @@ export class EclipseEngine {
     if (this.combat.tryStartDodge(dodgeX, dodgeZ)) {
       this.playerYaw = Math.atan2(dodgeX, dodgeZ);
       this.sound.playDodge();
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  private handleJumpInput(): void {
+    if (this.isGameplayInputBlocked()) return;
+    this.unlockAudioOnGesture();
+    this.interruptIdleSecretIfNeeded(true);
+    if (this.combat.tryStartJump()) {
+      this.sound.playJump();
+      this.pushHudSnapshot(true);
     }
   }
 
   private handleAttackInput(type: 'light' | 'heavy'): void {
-    if (this.screenState !== 'playing' || this.latestFrame.controlsLocked) return;
+    if (this.isGameplayInputBlocked()) return;
     this.unlockAudioOnGesture();
-    const atkRes = this.combat.tryStartAttack(type);
+    this.interruptIdleSecretIfNeeded(true);
+    const aimYaw = computeCameraAimYaw(this.camYaw);
+    const atkRes = this.combat.tryStartAttack(type, aimYaw);
     if (atkRes.drewSword) {
       this.sound.playSwordDraw();
+      this.pushHudSnapshot(true);
     } else if (atkRes.started) {
       this.sound.playSwordSwing(type === 'heavy');
-    }
-
-    // Nudge facing toward nearest target in combat (Vorgrath or Stone Sentinel)
-    if (atkRes.started && this.cutscene.currentStage === 'combat_active' && !this.vorgrathAI.isDead) {
-      const dx = this.vorgrathAI.x - this.playerX;
-      const dz = this.vorgrathAI.z - this.playerZ;
-      if (Math.hypot(dx, dz) < 6.8) {
-        this.playerYaw = Math.atan2(dx, dz);
-      }
-    } else if (atkRes.started && !this.ritual.ritualCompleted) {
-      let bestDist = 4.5;
-      let bestX = 0;
-      let bestZ = 0;
-      let found = false;
-      for (const s of this.ritual.sentinels) {
-        if (s.state === 'dead') continue;
-        const d = Math.hypot(s.x - this.playerX, s.z - this.playerZ);
-        if (d < bestDist) {
-          bestDist = d;
-          bestX = s.x;
-          bestZ = s.z;
-          found = true;
-        }
-      }
-      if (found) {
-        this.playerYaw = Math.atan2(bestX - this.playerX, bestZ - this.playerZ);
-      }
+      this.pushHudSnapshot(true);
     }
   }
 
   private handleInteractInput(): void {
-    if (this.screenState !== 'playing' || this.latestFrame.controlsLocked) return;
+    if (
+      this.screenState !== 'playing' ||
+      this.latestFrame.controlsLocked ||
+      this.latestPostVictoryFrame.controlsLocked ||
+      this.pendingEndOutcome === 'defeat'
+    ) {
+      return;
+    }
     this.unlockAudioOnGesture();
-    if (this.ritual.tryBeginRitual(this.playerX, this.playerZ)) {
-      this.combat.tryStartInteract();
-      this.playerYaw = Math.atan2(
-        this.ritual.altarX - this.playerX,
-        this.ritual.altarZ - this.playerZ,
-      );
+    this.interruptIdleSecretIfNeeded(true);
+
+    if (this.sanctumDialogOpen) {
+      this.closeSanctumDialog();
+      return;
+    }
+
+    const sanctumInfo = this.world.getSanctumInteractionInfo(
+      this.playerX,
+      this.playerZ,
+      this.vorgrathDefeatedInCampaign,
+    );
+    if (sanctumInfo.inRange) {
+      this.sanctumDialogOpen = true;
       this.sound.playRitualChime();
       this.pushHudSnapshot(true);
     }
@@ -635,19 +872,65 @@ export class EclipseEngine {
       return;
     }
 
-    // Handle pending victory / defeat beat before showing modal
-    if (this.pendingEndOutcome !== null) {
-      this.endStateTimer -= dt;
-      if (this.endStateTimer <= 0) {
-        this.outcome = this.pendingEndOutcome;
-        this.pendingEndOutcome = null;
-        this.setScreenState('gameover');
-        return;
+    // Victory toast timer
+    if (this.victoryToastTimer > 0) {
+      this.victoryToastTimer = Math.max(0, this.victoryToastTimer - dt);
+      if (this.victoryToastTimer <= 0) {
+        this.victoryToastText = '';
       }
     }
 
-    // 1. Check cutscene trigger when exploring clearing (requires 3-Soul Ritual completion)
-    if (this.cutscene.currentStage === 'idle') {
+    const arenaY = terrainHeightAt(GAME_CONFIG.boss.arenaX, GAME_CONFIG.boss.arenaZ);
+
+    // Handle pending victory / defeat beat before transition
+    if (this.pendingEndOutcome !== null) {
+      this.endStateTimer -= dt;
+      if (this.pendingEndOutcome === 'defeat') {
+        this.deathSequenceTimer += dt;
+        const fadeP = clampNumber(this.deathSequenceTimer / 1.65, 0, 1);
+        this.deathFadeAmount = fadeP * fadeP * (3 - 2 * fadeP);
+        this.sound.setDeathDimFactor(this.deathFadeAmount);
+      }
+      if (this.endStateTimer <= 0) {
+        const resolvedOutcome = this.pendingEndOutcome;
+        this.pendingEndOutcome = null;
+        if (resolvedOutcome === 'defeat') {
+          this.outcome = 'defeat';
+          this.deathFadeAmount = 1;
+          this.setScreenState('gameover');
+          return;
+        } else {
+          // Vorgrath defeated: either run post-victory Pantheon cutscene (first time) or resume live open exploration
+          if (!this.victoryCutsceneSeen) {
+            const camPos = computeCameraPosition(
+              { x: this.camFollowX, y: this.camFollowY, z: this.camFollowZ },
+              this.camYaw,
+              this.camPitch,
+              this.camDist,
+              terrainHeightAt,
+              GAME_CONFIG.camera.minTerrainClearance,
+            );
+            this.postVictoryCutscene.start(
+              {
+                position: camPos,
+                lookAt: { x: this.camFollowX, y: this.camFollowY, z: this.camFollowZ },
+                fov: GAME_CONFIG.camera.fov,
+              },
+              { x: this.vorgrathAI.x, y: arenaY, z: this.vorgrathAI.z },
+              { x: this.playerX, y: this.playerY, z: this.playerZ },
+            );
+            this.input.setCutsceneLocked(true);
+          } else {
+            this.victoryToastText = `VORGRATH PURIFICADO · Caminho norte ao ${GAME_CONFIG.landmark.name} aberto`;
+            this.victoryToastTimer = 5.5;
+            this.pushHudSnapshot(true);
+          }
+        }
+      }
+    }
+
+    // 1. Check Boss Reveal cutscene trigger automatically when exploring the forest clearing
+    if (this.cutscene.currentStage === 'idle' && !this.vorgrathAI.isDead) {
       const currentCamPos = computeCameraPosition(
         { x: this.camFollowX, y: this.camFollowY, z: this.camFollowZ },
         this.camYaw,
@@ -664,9 +947,11 @@ export class EclipseEngine {
           lookAt: { x: this.camFollowX, y: this.camFollowY, z: this.camFollowZ },
           fov: GAME_CONFIG.camera.fov,
         },
-        this.ritual.ritualCompleted,
+        true,
       );
       if (didTrigger) {
+        this.sanctumDialogOpen = false;
+        this.interruptIdleSecretIfNeeded(false);
         if (this.hasUserGesture) {
           this.sound.unlock();
         }
@@ -674,7 +959,7 @@ export class EclipseEngine {
       }
     }
 
-    // 2. Advance cutscene state machine in raw time
+    // 2. Advance intro/boss reveal cutscene state machine in raw time
     const { frame, events } = this.cutscene.update(dt);
     this.latestFrame = frame;
 
@@ -710,12 +995,16 @@ export class EclipseEngine {
     }
     if (events.slamImpact) {
       this.sound.playSlamImpact(true);
-      this.sound.playTitleSting();
+      this.sound.playTitleSting(1);
       this.vorgrath.triggerSlamShockwave(0.6, 2.8);
       this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.65);
     }
-
-    const arenaY = terrainHeightAt(GAME_CONFIG.boss.arenaX, GAME_CONFIG.boss.arenaZ);
+    if (events.titleBeat2) {
+      this.sound.playTitleSting(2);
+    }
+    if (events.titleBeat3) {
+      this.sound.playTitleSting(3);
+    }
 
     if (events.combatStarted) {
       this.vorgrathAI.activateCombat();
@@ -728,7 +1017,45 @@ export class EclipseEngine {
       this.camFollowZ = this.playerZ;
     }
 
-    this.input.setCutsceneLocked(frame.controlsLocked);
+    // 2b. Advance Post-Victory Ending Cutscene & Demo Finale if playing
+    const postRes = this.postVictoryCutscene.update(dt);
+    this.latestPostVictoryFrame = postRes.frame;
+    if (postRes.events.vorgrathFell) {
+      this.sound.playVorgrathCollapse();
+    }
+    if (postRes.events.soulEmergedIndex !== null) {
+      this.sound.playSoulEmergence(postRes.events.soulEmergedIndex);
+    }
+    if (postRes.events.biomeCue !== null) {
+      this.sound.playBiomeReaction(postRes.events.biomeCue);
+    }
+    if (postRes.events.abyssClimax) {
+      this.sound.playAbyssClimaxRoar();
+      this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.72);
+    }
+    if (postRes.events.enteredEndingScreen) {
+      this.victoryCutsceneSeen = true;
+      this.saveCampaignState();
+      this.pushHudSnapshot(true);
+    }
+    this.sound.setCutsceneFade(postRes.frame.audioMasterFade);
+
+    if (postRes.events.finished) {
+      this.victoryCutsceneSeen = true;
+      this.saveCampaignState();
+      this.sound.setCutsceneFade(1);
+      this.camera.fov = GAME_CONFIG.camera.fov;
+      this.camera.updateProjectionMatrix();
+      this.camFollowX = this.playerX;
+      this.camFollowY = this.playerY + GAME_CONFIG.camera.targetOffsetY;
+      this.camFollowZ = this.playerZ;
+      this.victoryToastText = `VORGRATH PURIFICADO · Caminho norte ao ${GAME_CONFIG.landmark.name} aberto`;
+      this.victoryToastTimer = 6.0;
+      this.pushHudSnapshot(true);
+    }
+
+    const anyCutsceneLocked = frame.controlsLocked || this.latestPostVictoryFrame.controlsLocked;
+    this.input.setCutsceneLocked(anyCutsceneLocked);
 
     // 3. Compute simulation dt (respecting slow-mo timeScale + brief weapon hitstop)
     let simDt = dt * frame.timeScale;
@@ -740,13 +1067,55 @@ export class EclipseEngine {
     this.impactShakeBoost = Math.max(0, this.impactShakeBoost - dt * 1.45);
     this.elapsedTime += simDt;
 
+    this.biomeVistas.sync(this.latestPostVictoryFrame, this.elapsedTime, simDt);
+
+    const biomeAtmo = this.latestPostVictoryFrame.biomeAtmosphere;
+    if (biomeAtmo.active) {
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.setHex(biomeAtmo.fogHex);
+      }
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setHex(biomeAtmo.fogHex);
+        this.scene.fog.density = biomeAtmo.fogDensity;
+      }
+    } else {
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.setHex(GAME_CONFIG.atmosphere.fogHex);
+      }
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setHex(GAME_CONFIG.atmosphere.fogHex);
+        this.scene.fog.density =
+          GAME_CONFIG.atmosphere.fogDensity + this.latestPostVictoryFrame.mistDensityBoost;
+      }
+    }
+
     this.world.update(simDt, this.elapsedTime, frame.vegetationReaction);
     this.world.updateBarricades(
       frame.barricadeFallProgress,
       frame.barricadeLanded,
       this.cutscene.isBossDefeated,
     );
-    this.stoneGuardians.sync(this.ritual, this.elapsedTime, frame.ruptureProgress);
+    this.world.updateGroundCracks(
+      this.cutscene.isBossDefeated
+        ? 0.45
+        : Math.max(frame.ruptureProgress * 0.65, frame.barricadeLanded ? 1.0 : frame.barricadeFallProgress),
+      frame.roarIntensity,
+    );
+    this.world.updateSanctumState(this.vorgrathDefeatedInCampaign, this.elapsedTime);
+
+    if (events.barricadeLanded) {
+      // Ensure fallen perimeter trees never trap the player
+      const safePos = resolveCircleObstacles(
+        this.playerX,
+        this.playerZ,
+        GAME_CONFIG.player.collisionRadius,
+        this.world.getActiveObstacles(),
+        GAME_CONFIG.worldRadius,
+      );
+      this.playerX = safePos.x;
+      this.playerZ = safePos.z;
+      this.playerY = terrainHeightAt(this.playerX, this.playerZ);
+    }
     this.sound.updateAmbientAndRumble(frame.ambientGain, frame.rumbleIntensity, dt);
 
     // 4. Cutscene choreography vs live player control
@@ -766,6 +1135,7 @@ export class EclipseEngine {
       this.warrior.update(0, simDt, this.elapsedTime, this.combat.getSnapshot(), turnRate);
 
       this.vorgrath.applyCutsceneFrame(frame, this.elapsedTime, simDt);
+      this.stoneGuardians.sync(this.ritual, this.elapsedTime, frame.ruptureProgress, simDt);
 
       const pose = this.cutscene.computeCutsceneCamera(
         { x: this.playerX, y: this.playerY, z: this.playerZ },
@@ -792,71 +1162,144 @@ export class EclipseEngine {
         pose.lookAt.z,
       );
       this.camera.lookAt(this._camTarget);
+    } else if (this.latestPostVictoryFrame.isPlaying) {
+      // Post-Victory Ending Cutscene: Vorgrath grounded + souls + biome showcases + blackout/ending screen
+      this.velX = 0;
+      this.velZ = 0;
+      this.warrior.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.warrior.root.rotation.y = this.playerYaw;
+      this.warrior.update(0, simDt, this.elapsedTime, this.combat.getSnapshot(), 0);
+
+      this.vorgrathAI.update(simDt, this.playerX, this.playerZ, this.world.getActiveObstacles());
+      this.vorgrath.syncFromAI(this.vorgrathAI, arenaY, this.elapsedTime, simDt);
+      this.vorgrath.applyPostVictoryCrackGlow(this.latestPostVictoryFrame.vorgrathCrackGlow);
+      this.stoneGuardians.sync(this.ritual, this.elapsedTime, 1, simDt);
+
+      const pose = this.postVictoryCutscene.computeCamera();
+      const useMinTerrain =
+        this.latestPostVictoryFrame.stage === 'vorgrath_fall' ||
+        this.latestPostVictoryFrame.stage === 'soul_birth';
+      const camPosY = useMinTerrain
+        ? Math.max(pose.position.y, terrainHeightAt(pose.position.x, pose.position.z) + 0.75)
+        : pose.position.y;
+      const shakeAmt = this.impactShakeBoost * this.impactShakeBoost * 0.25;
+      const sx = shakeAmt > 0 ? Math.sin(nowMs * 0.08) * shakeAmt : 0;
+      const sy = shakeAmt > 0 ? Math.cos(nowMs * 0.095) * shakeAmt : 0;
+      this.camera.position.set(pose.position.x + sx, camPosY + sy, pose.position.z);
+      if (Math.abs(this.camera.fov - pose.fov) > 0.08) {
+        this.camera.fov = pose.fov;
+        this.camera.updateProjectionMatrix();
+      }
+      this._camTarget.set(pose.lookAt.x, pose.lookAt.y, pose.lookAt.z);
+      this.camera.lookAt(this._camTarget);
     } else {
       // Live Gameplay Camera & Movement
-      const look = this.input.state.consumeLookDelta();
-      if (look.dx !== 0 || look.dy !== 0) {
-        const lookRate = 0.0042 * this.sensitivity;
-        this.targetCamYaw = normalizeAngle(this.targetCamYaw - look.dx * lookRate);
-        this.targetCamPitch = clampCameraPitch(this.targetCamPitch + look.dy * lookRate);
-      }
+      let hasLookOrZoomInput = false;
+      if (!this.sanctumDialogOpen && this.pendingEndOutcome !== 'defeat') {
+        const look = this.input.state.consumeLookDelta();
+        if (look.dx !== 0 || look.dy !== 0) {
+          hasLookOrZoomInput = true;
+          const lookRate = 0.0042 * this.sensitivity;
+          this.targetCamYaw = normalizeAngle(this.targetCamYaw - look.dx * lookRate);
+          this.targetCamPitch = clampCameraPitch(this.targetCamPitch + look.dy * lookRate);
+        }
 
-      const wheel = this.input.state.consumeWheelDelta();
-      if (wheel !== 0) {
-        const zoomDir = Math.sign(wheel);
-        this.targetCamDist = clampCameraDistance(
-          this.targetCamDist + zoomDir * GAME_CONFIG.camera.zoomStep,
-        );
+        const wheel = this.input.state.consumeWheelDelta();
+        if (wheel !== 0) {
+          hasLookOrZoomInput = true;
+          const zoomDir = Math.sign(wheel);
+          this.targetCamDist = clampCameraDistance(
+            this.targetCamDist + zoomDir * GAME_CONFIG.camera.zoomStep,
+          );
+        }
+      } else {
+        this.input.state.consumeLookDelta();
+        this.input.state.consumeWheelDelta();
       }
 
       this.camYaw = dampAngle(this.camYaw, this.targetCamYaw, GAME_CONFIG.camera.orbitDamping, dt);
       this.camPitch = dampNumber(this.camPitch, this.targetCamPitch, GAME_CONFIG.camera.orbitDamping, dt);
       this.camDist = dampNumber(this.camDist, this.targetCamDist, GAME_CONFIG.camera.orbitDamping, dt);
 
-      const axes = this.input.state.getMoveAxes();
+      const axes = this.sanctumDialogOpen
+        ? { forward: 0, right: 0 }
+        : this.input.state.getMoveAxes();
       const moveDir = computeCameraRelativeMoveDirection(axes, this.camYaw);
-      const hasMove = moveDir.x !== 0 || moveDir.z !== 0;
+      const hasMove = !this.sanctumDialogOpen && (moveDir.x !== 0 || moveDir.z !== 0);
       const wantsSprint =
-        this.input.state.isKeyHeld('ShiftLeft') || this.input.state.isKeyHeld('ShiftRight');
+        !this.sanctumDialogOpen &&
+        (this.input.state.isKeyHeld('ShiftLeft') || this.input.state.isKeyHeld('ShiftRight'));
+      const wantsBlock =
+        !this.sanctumDialogOpen &&
+        this.pendingEndOutcome !== 'defeat' &&
+        this.input.state.isBlockingHeld();
+      const aimYaw = computeCameraAimYaw(this.camYaw);
+      const hasAnyIdleBreakInput =
+        hasMove || hasLookOrZoomInput || wantsSprint || wantsBlock || this.input.state.isDragging;
 
       const inBossCombat = this.cutscene.currentStage === 'combat_active';
       const distToBoss = Math.hypot(
         this.vorgrathAI.x - this.playerX,
         this.vorgrathAI.z - this.playerZ,
       );
+      let nearSentinelThreat = false;
+      for (const s of this.ritual.sentinels) {
+        if (s.state !== 'dead' && Math.hypot(s.x - this.playerX, s.z - this.playerZ) <= 9.0) {
+          nearSentinelThreat = true;
+          break;
+        }
+      }
       const bossInThreatRange =
-        inBossCombat &&
-        !this.vorgrathAI.isDead &&
-        (distToBoss <= GAME_CONFIG.player.weaponThreatHoldRange ||
-          this.vorgrathAI.state === 'telegraph' ||
-          this.vorgrathAI.state === 'execute');
+        (inBossCombat &&
+          !this.vorgrathAI.isDead &&
+          (distToBoss <= GAME_CONFIG.player.weaponThreatHoldRange ||
+            this.vorgrathAI.state === 'telegraph' ||
+            this.vorgrathAI.state === 'execute')) ||
+        nearSentinelThreat;
 
+      this.combat.setBlockDesired(wantsBlock, aimYaw);
       const combatEv = this.combat.update(simDt, hasMove, wantsSprint, bossInThreatRange);
+      if (combatEv.jumpLaunched) {
+        this.velY = GAME_CONFIG.player.jumpVelocity;
+      }
       if (combatEv.comboAdvanced) {
         this.sound.playSwordSwing(combatEv.comboAdvanced === 'attack_heavy');
-        if (inBossCombat && !this.vorgrathAI.isDead && distToBoss < 6.8) {
-          this.playerYaw = Math.atan2(
-            this.vorgrathAI.x - this.playerX,
-            this.vorgrathAI.z - this.playerZ,
-          );
-        }
+        this.combat.targetAimYaw = aimYaw;
       }
       if (combatEv.startedSheathing) {
         this.sound.playSwordDraw();
       }
 
       const snap = this.combat.getSnapshot();
+      const facingDot = hasMove
+        ? Math.sin(this.playerYaw) * moveDir.x + Math.cos(this.playerYaw) * moveDir.z
+        : 1;
 
-      if (snap.actionState === 'dead' || snap.actionState === 'interacting') {
+      if (snap.actionState === 'dead' || snap.actionState === 'interacting' || this.sanctumDialogOpen) {
         this.velX = 0;
         this.velZ = 0;
       } else if (snap.actionState === 'dodging') {
         const dodgeCurve = snap.dodgeProgress < 0.72 ? 1.08 : 0.45;
         this.velX = snap.dodgeDirX * GAME_CONFIG.player.dodgeSpeed * dodgeCurve;
         this.velZ = snap.dodgeDirZ * GAME_CONFIG.player.dodgeSpeed * dodgeCurve;
+      } else if (snap.jumpState === 'airborne') {
+        const airSpeed = hasMove ? GAME_CONFIG.player.walkSpeed * 0.96 : 0;
+        const airTargetVx = moveDir.x * airSpeed;
+        const airTargetVz = moveDir.z * airSpeed;
+        this.velX = dampNumber(this.velX, airTargetVx, hasMove ? 2.4 : 0.65, simDt);
+        this.velZ = dampNumber(this.velZ, airTargetVz, hasMove ? 2.4 : 0.65, simDt);
+      } else if (snap.actionState === 'jump_takeoff') {
+        const takeoffSpeed = hasMove ? GAME_CONFIG.player.walkSpeed * 0.85 : 0;
+        this.velX = dampNumber(this.velX, moveDir.x * takeoffSpeed, GAME_CONFIG.player.acceleration, simDt);
+        this.velZ = dampNumber(this.velZ, moveDir.z * takeoffSpeed, GAME_CONFIG.player.acceleration, simDt);
+      } else if (snap.actionState === 'landing') {
+        const landSpeed = hasMove ? GAME_CONFIG.player.walkSpeed * 0.72 : 0;
+        this.velX = dampNumber(this.velX, moveDir.x * landSpeed, GAME_CONFIG.player.deceleration, simDt);
+        this.velZ = dampNumber(this.velZ, moveDir.z * landSpeed, GAME_CONFIG.player.deceleration, simDt);
       } else if (snap.actionState === 'drawing') {
-        this.velX = dampNumber(this.velX, moveDir.x * 1.4, GAME_CONFIG.player.deceleration, simDt);
-        this.velZ = dampNumber(this.velZ, moveDir.z * 1.4, GAME_CONFIG.player.deceleration, simDt);
+        const drawPivot = clampNumber(0.25 + 0.75 * Math.max(0, facingDot), 0.25, 1.0);
+        this.velX = dampNumber(this.velX, moveDir.x * 1.45 * drawPivot, GAME_CONFIG.player.deceleration, simDt);
+        this.velZ = dampNumber(this.velZ, moveDir.z * 1.45 * drawPivot, GAME_CONFIG.player.deceleration, simDt);
       } else if (snap.actionState === 'hurt') {
         this.velX = dampNumber(this.velX, 0, GAME_CONFIG.player.deceleration * 0.7, simDt);
         this.velZ = dampNumber(this.velZ, 0, GAME_CONFIG.player.deceleration * 0.7, simDt);
@@ -867,12 +1310,20 @@ export class EclipseEngine {
       } else if (snap.actionState === 'recovering') {
         this.velX = dampNumber(this.velX, 0, GAME_CONFIG.player.deceleration, simDt);
         this.velZ = dampNumber(this.velZ, 0, GAME_CONFIG.player.deceleration, simDt);
+      } else if (snap.actionState === 'blocking') {
+        const blockSpeed = hasMove
+          ? GAME_CONFIG.player.walkSpeed * 0.56 * (this.combat.isSnared ? 0.52 : 1.0)
+          : 0;
+        const accel = hasMove ? GAME_CONFIG.player.acceleration : GAME_CONFIG.player.deceleration;
+        this.velX = dampNumber(this.velX, moveDir.x * blockSpeed, accel, simDt);
+        this.velZ = dampNumber(this.velZ, moveDir.z * blockSpeed, accel, simDt);
       } else {
         const baseSpeed =
           snap.actionState === 'running'
             ? GAME_CONFIG.player.runSpeed
             : GAME_CONFIG.player.walkSpeed;
-        const speed = baseSpeed * (this.combat.isSnared ? 0.52 : 1.0);
+        const pivotScale = hasMove ? clampNumber(0.32 + 0.68 * Math.max(0, facingDot), 0.32, 1.0) : 1.0;
+        const speed = baseSpeed * pivotScale * (this.combat.isSnared ? 0.52 : 1.0);
         const targetVx = moveDir.x * speed;
         const targetVz = moveDir.z * speed;
         const accel = hasMove ? GAME_CONFIG.player.acceleration : GAME_CONFIG.player.deceleration;
@@ -883,20 +1334,15 @@ export class EclipseEngine {
       const nextX = this.playerX + this.velX * simDt;
       const nextZ = this.playerZ + this.velZ * simDt;
 
-      // Combine static obstacles, active fallen exit barricades, ritual altar/sentinels, and Vorgrath trunk obstacle
+      // Combine static obstacles, active fallen exit barricades, Ruin Guardians, and Vorgrath trunk obstacle
       const activeObstacles = this.world.getActiveObstacles();
       this.runtimeObstacles.length = 0;
       for (let i = 0; i < activeObstacles.length; i++) {
         this.runtimeObstacles.push(activeObstacles[i]);
       }
-      if (!this.ritual.ritualCompleted) {
-        if (this.ritual.altarObstacle) {
-          this.runtimeObstacles.push(this.ritual.altarObstacle);
-        }
-        const sentinelObs = this.ritual.getSentinelObstacles();
-        for (let i = 0; i < sentinelObs.length; i++) {
-          this.runtimeObstacles.push(sentinelObs[i]);
-        }
+      const sentinelObs = this.ritual.getSentinelObstacles();
+      for (let i = 0; i < sentinelObs.length; i++) {
+        this.runtimeObstacles.push(sentinelObs[i]);
       }
       if (inBossCombat && !this.vorgrathAI.isDead) {
         this.bossObstacle.x = this.vorgrathAI.x;
@@ -914,130 +1360,262 @@ export class EclipseEngine {
 
       this.playerX = resolved.x;
       this.playerZ = resolved.z;
-      this.playerY = terrainHeightAt(this.playerX, this.playerZ);
+      const groundY = terrainHeightAt(this.playerX, this.playerZ);
 
-      const horizontalSpeed = Math.hypot(this.velX, this.velZ);
-      this.prevPlayerYaw = this.playerYaw;
-      if (hasMove && !this.combat.isActionLocked) {
-        const targetYaw = Math.atan2(moveDir.x, moveDir.z);
-        this.playerYaw = dampAngle(this.playerYaw, targetYaw, GAME_CONFIG.player.turnSpeed, dt);
+      // Vertical jump gravity & ground contact check (no double jump, real gravity)
+      if (this.combat.jumpState === 'airborne') {
+        this.velY -= GAME_CONFIG.player.gravity * simDt;
+        this.playerY += this.velY * simDt;
+        this.combat.verticalVelocity = this.velY;
+        if (this.playerY <= groundY && this.velY <= 0) {
+          this.playerY = groundY;
+          this.velY = 0;
+          this.combat.notifyLanded();
+          this.sound.playJumpLand();
+          this.pushHudSnapshot(true);
+        }
+      } else {
+        this.playerY = groundY;
+        this.velY = 0;
+        this.combat.verticalVelocity = 0;
       }
-      const turnRate =
+
+      let horizontalSpeed = Math.hypot(this.velX, this.velZ);
+      this.prevPlayerYaw = this.playerYaw;
+      const isCameraAlignedCombat =
+        snap.actionState === 'blocking' ||
+        ((snap.actionState === 'drawing' || isAttackState(snap.actionState)) &&
+          this.combat.targetAimYaw !== null);
+
+      if (snap.actionState === 'blocking') {
+        this.playerYaw = dampAngle(
+          this.playerYaw,
+          aimYaw,
+          GAME_CONFIG.player.shieldTurnSpeed,
+          simDt,
+        );
+      } else if (isCameraAlignedCombat && this.combat.targetAimYaw !== null) {
+        const desiredAttackYaw =
+          snap.actionState === 'drawing' || snap.attackProgress < 0.35
+            ? aimYaw
+            : this.combat.targetAimYaw;
+        this.combat.targetAimYaw = desiredAttackYaw;
+        this.playerYaw = dampAngle(
+          this.playerYaw,
+          desiredAttackYaw,
+          GAME_CONFIG.player.combatTurnSpeed,
+          simDt,
+        );
+      } else {
+        const allowLocomotionTurn =
+          hasMove &&
+          snap.jumpState === 'grounded' &&
+          snap.actionState !== 'dodging' &&
+          snap.actionState !== 'dead' &&
+          snap.actionState !== 'hurt' &&
+          snap.actionState !== 'interacting' &&
+          !isAttackState(snap.actionState);
+        if (allowLocomotionTurn) {
+          const targetYaw = Math.atan2(moveDir.x, moveDir.z);
+          const turnSpeed =
+            facingDot < 0.25 ? GAME_CONFIG.player.turnSpeed * 1.6 : GAME_CONFIG.player.turnSpeed;
+          this.playerYaw = dampAngle(this.playerYaw, targetYaw, turnSpeed, simDt);
+        }
+      }
+      let turnRate =
         simDt > 0.0001
           ? clampNumber(normalizeAngle(this.playerYaw - this.prevPlayerYaw) / simDt, -8, 8)
           : 0;
 
-      this.warrior.root.position.set(this.playerX, this.playerY, this.playerZ);
-      this.warrior.root.rotation.y = this.playerYaw;
-      this.warrior.update(horizontalSpeed, simDt, this.elapsedTime, snap, turnRate);
-
-      // Stone Sentinels & 3-Soul Ritual clearing exploration
-      if (!inBossCombat && !this.ritual.ritualCompleted) {
-        const swing = this.combat.getActiveSwingWindow();
-        if (swing) {
-          const sentinelHit = this.ritual.applyPlayerSwing(
-            this.playerX,
-            this.playerZ,
-            this.playerYaw,
-            swing.range,
-            swing.damage,
-          );
-          if (sentinelHit.hitCount > 0) {
-            this.combat.markSwingHit();
-            this.sound.playStoneHit();
-            this.hitstopTimer = 0.032;
-            this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.14);
-            if (sentinelHit.killedCount > 0) {
-              this.pushHudSnapshot(true);
-            }
-          }
-        }
-
-        const ritualRes = this.ritual.update(
-          simDt,
-          this.playerX,
-          this.playerZ,
-          snap.isInvulnerable,
-          activeObstacles,
-        );
-        if (ritualRes.soulPickedUp > 0) {
-          this.sound.playSoulPickup();
-          this.pushHudSnapshot(true);
-        }
-        if (ritualRes.sentinelSlamLanded) {
-          this.sound.playSlamImpact(false);
-          this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.2);
-        }
-        if (ritualRes.playerHit && this.pendingEndOutcome === null) {
-          const appliedHit = this.combat.receiveDamage(ritualRes.playerHit.damage, true);
-          if (appliedHit.applied) {
-            this.velX += ritualRes.playerHit.knockbackX;
-            this.velZ += ritualRes.playerHit.knockbackZ;
-            this.warrior.triggerHitFlash();
-            this.sound.playHitConfirm(true);
-            this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.34);
-            if (appliedHit.killed) {
-              this.pendingEndOutcome = 'defeat';
-              this.endStateTimer = 0.85;
-            }
-            this.pushHudSnapshot(true);
-          }
-        }
-
-        this.stoneGuardians.sync(this.ritual, this.elapsedTime, 0);
-
-        if (ritualRes.ritualTriggered && this.cutscene.currentStage === 'idle') {
-          const currentCamPos = computeCameraPosition(
+      // Secret 20s Player-Only Idle Camera Interaction (disabled during danger/combat/cutscenes/menus)
+      if (hasAnyIdleBreakInput && this.idleInteraction.isActive) {
+        this.interruptIdleSecretIfNeeded(true);
+      }
+      const baseCamDist = clampCameraDistance(
+        this.camDist + (inBossCombat && !this.vorgrathAI.isDead ? 2.5 : 0),
+      );
+      const baseCamPos = this.idleInteraction.shouldAnchorCamera
+        ? this.idleInteraction.anchoredCameraPos
+        : computeCameraPosition(
             { x: this.camFollowX, y: this.camFollowY, z: this.camFollowZ },
             this.camYaw,
             this.camPitch,
-            this.camDist,
+            baseCamDist,
             terrainHeightAt,
             GAME_CONFIG.camera.minTerrainClearance,
           );
-          this.cutscene.triggerFromRitual({
-            position: currentCamPos,
-            lookAt: { x: this.camFollowX, y: this.camFollowY, z: this.camFollowZ },
-            fov: GAME_CONFIG.camera.fov,
-          });
-          this.input.setCutsceneLocked(true);
-          this.pushHudSnapshot(true);
-        }
+      const idleRes = this.idleInteraction.update(
+        simDt,
+        {
+          screenState: this.screenState,
+          introCutscenePlaying: frame.isPlayingCutscene,
+          postVictoryCutscenePlaying: this.latestPostVictoryFrame.isPlaying,
+          sanctumDialogOpen: this.sanctumDialogOpen,
+          bossCombatActive: inBossCombat && !this.vorgrathAI.isDead,
+          nearEnemyDanger: bossInThreatRange || this.pendingEndOutcome !== null,
+          combat: snap,
+          hasPlayerInput: hasAnyIdleBreakInput,
+        },
+        { x: this.playerX, y: this.playerY, z: this.playerZ, yaw: this.playerYaw },
+        baseCamPos,
+        this.runtimeObstacles,
+      );
+
+      if (idleRes.events.startedSituation) {
+        this.sound.playIdleCurious();
+      }
+      if (idleRes.events.jumpLaunched) {
+        this.sound.playJump();
+      }
+      if (idleRes.events.jumpLanded) {
+        this.sound.playJumpLand();
+      }
+      if (idleRes.events.pebblePickedUp) {
+        this.sound.playPebblePickup();
+      }
+      if (idleRes.events.pebbleThrown) {
+        this.sound.playPebbleThrow();
+      }
+      if (idleRes.events.cameraBonked) {
+        this.sound.playCameraBonk();
       }
 
-      // Boss Combat AI & Player Hit Checks
-      if (inBossCombat) {
-        const hitCheck = this.combat.consumeActiveAttackHit(
+      if (idleRes.pose.active) {
+        this.playerX = idleRes.nextX;
+        this.playerY = idleRes.nextY;
+        this.playerZ = idleRes.nextZ;
+        this.playerYaw = idleRes.nextYaw;
+        horizontalSpeed = idleRes.horizontalSpeed;
+        turnRate = idleRes.turnRate;
+        this.lastIdleJumpVelY = idleRes.pose.verticalVelocity;
+      } else {
+        this.lastIdleJumpVelY = 0;
+      }
+      if (idleRes.pose.stage !== this.lastIdleStage) {
+        this.lastIdleStage = idleRes.pose.stage;
+        this.pushHudSnapshot(true);
+      }
+
+      this.warrior.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.warrior.root.rotation.y = this.playerYaw;
+      this.warrior.update(
+        horizontalSpeed,
+        simDt,
+        this.elapsedTime,
+        this.combat.getSnapshot(),
+        turnRate,
+        idleRes.pose,
+      );
+
+      // Ruin Guardians combat & patrol updates
+      const swingWin = this.combat.getActiveSwingWindow();
+      if (swingWin.active) {
+        const sentinelHit = this.ritual.applyPlayerSwing(
           this.playerX,
           this.playerZ,
           this.playerYaw,
-          this.vorgrathAI.x,
-          this.vorgrathAI.z,
-          GAME_CONFIG.boss.collisionRadius,
+          swingWin.range,
+          swingWin.damage,
+          swingWin.minDot,
         );
-        if (hitCheck.hit) {
-          const bossDmg = this.vorgrathAI.applyDamage(hitCheck.damage);
-          if (bossDmg.applied) {
-            const isHeavy = snap.actionState === 'attack_heavy' || hitCheck.comboStep === 3;
-            this.vorgrath.triggerHitFlash();
-            this.sound.playHitConfirm(isHeavy);
-            this.hitstopTimer = isHeavy ? 0.055 : 0.032;
-            this.impactShakeBoost = Math.max(this.impactShakeBoost, isHeavy ? 0.28 : 0.14);
+        if (sentinelHit.hitCount > 0) {
+          this.combat.markSwingHit();
+          this.sound.playStoneHit();
+          if (sentinelHit.killedCount > 0) {
+            this.sound.playSlamImpact(false);
+          }
+          this.hitstopTimer = 0.036;
+          this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.16);
+        }
+      }
 
-            if (bossDmg.phaseTriggered !== null) {
-              this.sound.playVorgrathRoar();
-              this.vorgrath.triggerSlamShockwave(0, 0);
-              this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.52);
-            }
+      const ritualUpdate = this.ritual.update(
+        simDt,
+        this.playerX,
+        this.playerZ,
+        snap.isInvulnerable,
+        activeObstacles,
+      );
+      if (ritualUpdate.sentinelSlamLanded) {
+        this.sound.playSlamImpact(false);
+      }
+      if (ritualUpdate.playerHit && this.pendingEndOutcome === null) {
+        const hit = ritualUpdate.playerHit;
+        const hitEval = this.combat.evaluateIncomingHit(
+          hit.damage,
+          hit.originX,
+          hit.originZ,
+          this.playerX,
+          this.playerZ,
+          this.playerYaw,
+          true,
+        );
+        if (hitEval.blocked) {
+          this.sound.playShieldBlock(hitEval.guardBroken);
+          if (hitEval.guardBroken) {
+            this.warrior.triggerHitFlash();
+          } else {
+            this.warrior.triggerShieldFlash();
+          }
+          const kbScale = hitEval.guardBroken ? 0.85 : 0.35;
+          this.velX += hit.knockbackX * kbScale;
+          this.velZ += hit.knockbackZ * kbScale;
+          this.impactShakeBoost = Math.max(this.impactShakeBoost, hitEval.guardBroken ? 0.36 : 0.18);
+          if (hitEval.killed) {
+            this.triggerPlayerDeathSequence();
+          }
+          this.pushHudSnapshot(true);
+        } else if (hitEval.applied) {
+          this.velX += hit.knockbackX;
+          this.velZ += hit.knockbackZ;
+          this.warrior.triggerHitFlash();
+          this.sound.playHitConfirm(false);
+          this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.34);
+          if (hitEval.killed) {
+            this.triggerPlayerDeathSequence();
+          }
+          this.pushHudSnapshot(true);
+        }
+      }
+      this.stoneGuardians.sync(this.ritual, this.elapsedTime, 1, simDt);
 
-            if (bossDmg.killed && !this.cutscene.isBossDefeated) {
-              this.cutscene.markBossDefeated();
-              this.sound.playSlamImpact(true);
-              this.sound.setCombatMusicActive(false);
-              this.pendingEndOutcome = 'victory';
-              this.endStateTimer = 1.65;
+      // Boss Combat AI & Player Hit Checks
+      if (inBossCombat) {
+        if (!this.vorgrathAI.isDead) {
+          const hitCheck = this.combat.consumeActiveAttackHit(
+            this.playerX,
+            this.playerZ,
+            this.playerYaw,
+            this.vorgrathAI.x,
+            this.vorgrathAI.z,
+            GAME_CONFIG.boss.collisionRadius,
+          );
+          if (hitCheck.hit) {
+            const bossDmg = this.vorgrathAI.applyDamage(hitCheck.damage);
+            if (bossDmg.applied) {
+              const isHeavy = snap.actionState === 'attack_heavy' || hitCheck.comboStep === 3;
+              this.vorgrath.triggerHitFlash();
+              this.sound.playHitConfirm(isHeavy);
+              this.hitstopTimer = isHeavy ? 0.055 : 0.032;
+              this.impactShakeBoost = Math.max(this.impactShakeBoost, isHeavy ? 0.28 : 0.14);
+
+              if (bossDmg.phaseTriggered !== null) {
+                this.sound.playVorgrathRoar();
+                this.vorgrath.triggerSlamShockwave(0, 0);
+                this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.52);
+              }
+
+              if (bossDmg.killed && !this.cutscene.isBossDefeated) {
+                this.cutscene.markBossDefeated();
+                this.vorgrathDefeatedInCampaign = true;
+                this.saveCampaignState();
+                this.sound.playSlamImpact(true);
+                this.sound.setCombatMusicActive(false);
+                this.pendingEndOutcome = 'victory';
+                this.endStateTimer = 2.05;
+              }
+              this.pushHudSnapshot(true);
             }
-            this.pushHudSnapshot(true);
           }
         }
 
@@ -1055,6 +1633,17 @@ export class EclipseEngine {
         } else if (aiEvents.attackExecuted === 'trunk_charge' || aiEvents.attackExecuted === 'root_wave') {
           this.sound.playWoodCreak();
         }
+        if (aiEvents.boulderExtracted) {
+          this.sound.playBoulderRip();
+          this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.22);
+        }
+        if (aiEvents.boulderThrown) {
+          this.sound.playWoodCreak();
+        }
+        if (aiEvents.boulderImpacted) {
+          this.sound.playBoulderImpact();
+          this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.54);
+        }
         if (aiEvents.hazardErupted) {
           this.sound.playHazardErupt();
           this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.28);
@@ -1067,8 +1656,34 @@ export class EclipseEngine {
           snap.isInvulnerable,
         );
         if (playerHit && this.pendingEndOutcome === null) {
-          const appliedHit = this.combat.receiveDamage(playerHit.damage, true);
-          if (appliedHit.applied) {
+          const hitEval = this.combat.evaluateIncomingHit(
+            playerHit.damage,
+            playerHit.originX,
+            playerHit.originZ,
+            this.playerX,
+            this.playerZ,
+            this.playerYaw,
+            true,
+          );
+          if (hitEval.blocked) {
+            this.sound.playShieldBlock(hitEval.guardBroken);
+            if (hitEval.guardBroken) {
+              if (playerHit.snareDuration > 0) {
+                this.combat.applySnare(playerHit.snareDuration * 0.6);
+              }
+              this.warrior.triggerHitFlash();
+            } else {
+              this.warrior.triggerShieldFlash();
+            }
+            const kbScale = hitEval.guardBroken ? 0.85 : 0.38;
+            this.velX += playerHit.knockbackX * kbScale;
+            this.velZ += playerHit.knockbackZ * kbScale;
+            this.impactShakeBoost = Math.max(this.impactShakeBoost, hitEval.guardBroken ? 0.45 : 0.22);
+            if (hitEval.killed) {
+              this.triggerPlayerDeathSequence();
+            }
+            this.pushHudSnapshot(true);
+          } else if (hitEval.applied) {
             if (playerHit.snareDuration > 0) {
               this.combat.applySnare(playerHit.snareDuration);
             }
@@ -1077,10 +1692,8 @@ export class EclipseEngine {
             this.warrior.triggerHitFlash();
             this.sound.playHitConfirm(true);
             this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.46);
-            if (appliedHit.killed) {
-              this.sound.setCombatMusicActive(false);
-              this.pendingEndOutcome = 'defeat';
-              this.endStateTimer = 0.85;
+            if (hitEval.killed) {
+              this.triggerPlayerDeathSequence();
             }
             this.pushHudSnapshot(true);
           }
@@ -1089,32 +1702,63 @@ export class EclipseEngine {
         this.vorgrath.updateDebris(simDt);
       }
 
-      // Smooth third-person follow camera (slightly wider/higher framing during colossal boss fight)
-      const combatDistBoost = inBossCombat ? 2.5 : 0;
-      const combatLookYBoost = inBossCombat ? 0.75 : 0;
-      const effectiveCamDist = clampCameraDistance(this.camDist + combatDistBoost);
+      // Camera framing: dramatic low-angle death camera OR smooth third-person follow camera
+      if (this.pendingEndOutcome === 'defeat') {
+        const t = clampNumber(this.deathSequenceTimer / 1.65, 0, 1);
+        const s = t * t * (3 - 2 * t);
+        const orbitYaw = this.camYaw + s * 0.42;
+        const camX = lerpNumber(this.deathCamStartPos.x, this.playerX + Math.sin(orbitYaw) * 3.85, s);
+        const camZ = lerpNumber(this.deathCamStartPos.z, this.playerZ + Math.cos(orbitYaw) * 3.85, s);
+        const groundCam = terrainHeightAt(camX, camZ) + 0.68;
+        const camY = Math.max(groundCam, lerpNumber(this.deathCamStartPos.y, this.playerY + 1.08, s));
+        this.camera.position.set(camX, camY, camZ);
+        this._camTarget.set(this.playerX, this.playerY + 0.32, this.playerZ);
+        this.camera.lookAt(this._camTarget);
+      } else {
+        const combatDistBoost = inBossCombat && !this.vorgrathAI.isDead ? 2.5 : 0;
+        const combatLookYBoost = inBossCombat && !this.vorgrathAI.isDead ? 0.75 : 0;
+        const effectiveCamDist = clampCameraDistance(this.camDist + combatDistBoost);
 
-      this.camFollowX = dampNumber(this.camFollowX, this.playerX, GAME_CONFIG.camera.followDamping, dt);
-      this.camFollowY = dampNumber(
-        this.camFollowY,
-        this.playerY + GAME_CONFIG.camera.targetOffsetY + combatLookYBoost,
-        GAME_CONFIG.camera.followDamping,
-        dt,
-      );
-      this.camFollowZ = dampNumber(this.camFollowZ, this.playerZ, GAME_CONFIG.camera.followDamping, dt);
+        if (!this.idleInteraction.shouldAnchorCamera) {
+          this.camFollowX = dampNumber(this.camFollowX, this.playerX, GAME_CONFIG.camera.followDamping, dt);
+          this.camFollowY = dampNumber(
+            this.camFollowY,
+            this.playerY + GAME_CONFIG.camera.targetOffsetY + combatLookYBoost,
+            GAME_CONFIG.camera.followDamping,
+            dt,
+          );
+          this.camFollowZ = dampNumber(this.camFollowZ, this.playerZ, GAME_CONFIG.camera.followDamping, dt);
+        }
 
-      this.applyGameplayCamera(this.impactShakeBoost, nowMs, effectiveCamDist);
+        this.applyGameplayCamera(
+          this.impactShakeBoost,
+          nowMs,
+          effectiveCamDist,
+          idleRes.cameraOverride,
+        );
+      }
     }
 
-    // Keep shadow frustum centered near player
+    // Keep shadow frustum centered near player (or active cutscene camera target)
     this.keyLight.position.set(this.playerX + 16, this.playerY + 28, this.playerZ + 12);
     this.keyLight.target.position.set(this.playerX, this.playerY, this.playerZ - 6);
     this.keyLight.target.updateMatrixWorld();
 
+    const curHpInt = Math.round(this.combat.hp);
+    const curStamInt = Math.round(this.combat.stamina);
+    const vitalsChanged =
+      curHpInt !== this.lastPushedHp ||
+      curStamInt !== this.lastPushedStamina ||
+      this.combat.actionState !== this.lastPushedAction ||
+      this.deathCount !== this.lastPushedDeaths;
+
     if (
       allowHudPush &&
-      (nowMs - this.lastHudPushTime > 80 ||
+      (vitalsChanged ||
+        nowMs - this.lastHudPushTime > 60 ||
         frame.titleCardVisible ||
+        this.latestPostVictoryFrame.isPlaying ||
+        this.pendingEndOutcome === 'defeat' ||
         events.enteredStage !== null ||
         events.slamImpact ||
         events.barricadeSlam ||
@@ -1122,8 +1766,32 @@ export class EclipseEngine {
         events.combatStarted)
     ) {
       this.lastHudPushTime = nowMs;
+      this.lastPushedHp = curHpInt;
+      this.lastPushedStamina = curStamInt;
+      this.lastPushedAction = this.combat.actionState;
+      this.lastPushedDeaths = this.deathCount;
       this.pushHudSnapshot(false);
     }
+  }
+
+  private triggerPlayerDeathSequence(): void {
+    this.interruptIdleSecretIfNeeded(false);
+    if (!this.deathRecordedThisLife) {
+      this.deathRecordedThisLife = true;
+      this.deathCount++;
+      this.saveCampaignState();
+    }
+    this.sanctumDialogOpen = false;
+    this.sound.setCombatMusicActive(false);
+    this.pendingEndOutcome = 'defeat';
+    this.endStateTimer = 1.65;
+    this.deathSequenceTimer = 0;
+    this.deathFadeAmount = 0;
+    this.deathCamStartPos = {
+      x: this.camera.position.x,
+      y: this.camera.position.y,
+      z: this.camera.position.z,
+    };
   }
 
   private updateTitleCamera(t: number): void {
@@ -1135,8 +1803,23 @@ export class EclipseEngine {
     this.camera.lookAt(0, 4.4, -18);
   }
 
-  private applyGameplayCamera(shake = 0, nowMs = 0, distOverride = this.camDist): void {
-    this._camTarget.set(this.camFollowX, this.camFollowY, this.camFollowZ);
+  private applyGameplayCamera(
+    shake = 0,
+    nowMs = 0,
+    distOverride = this.camDist,
+    idleOverride?: {
+      active: boolean;
+      positionOffset: { x: number; y: number; z: number };
+      lookOffset: { x: number; y: number; z: number };
+      roll: number;
+      shake: number;
+    },
+  ): void {
+    const lx = this.camFollowX + (idleOverride?.active ? idleOverride.lookOffset.x : 0);
+    const ly = this.camFollowY + (idleOverride?.active ? idleOverride.lookOffset.y : 0);
+    const lz = this.camFollowZ + (idleOverride?.active ? idleOverride.lookOffset.z : 0);
+    this._camTarget.set(lx, ly, lz);
+
     const camPos = computeCameraPosition(
       this._camTarget,
       this.camYaw,
@@ -1145,24 +1828,42 @@ export class EclipseEngine {
       terrainHeightAt,
       GAME_CONFIG.camera.minTerrainClearance,
     );
-    const shakeAmt = shake * shake * 0.22;
+    const ox = idleOverride?.active ? idleOverride.positionOffset.x : 0;
+    const oy = idleOverride?.active ? idleOverride.positionOffset.y : 0;
+    const oz = idleOverride?.active ? idleOverride.positionOffset.z : 0;
+
+    const totalShake = Math.max(shake, idleOverride?.active ? idleOverride.shake : 0);
+    const shakeAmt = totalShake * totalShake * 0.22;
     const sx = shakeAmt > 0 ? Math.sin(nowMs * 0.08) * shakeAmt : 0;
     const sy = shakeAmt > 0 ? Math.cos(nowMs * 0.095) * shakeAmt : 0;
 
-    this.camera.position.set(camPos.x + sx, camPos.y + sy, camPos.z);
+    const minY = terrainHeightAt(camPos.x + ox, camPos.z + oz) + 0.45;
+    this.camera.position.set(camPos.x + ox + sx, Math.max(camPos.y + oy + sy, minY), camPos.z + oz);
     this.camera.lookAt(this._camTarget);
+    if (idleOverride?.active && Math.abs(idleOverride.roll) > 0.0005) {
+      this.camera.rotateZ(idleOverride.roll);
+    }
   }
 
   private pushHudSnapshot(force: boolean): void {
     const speed = Math.hypot(this.velX, this.velZ);
     const frame = this.latestFrame;
+    const postFrame = this.latestPostVictoryFrame;
     const combatSnap = this.combat.getSnapshot();
+    const sanctumInfo = this.world.getSanctumInteractionInfo(
+      this.playerX,
+      this.playerZ,
+      this.vorgrathDefeatedInCampaign,
+    );
+    const isAnyCutscenePlaying = frame.isPlayingCutscene || postFrame.isPlaying;
+    const combinedLetterbox = Math.max(frame.letterboxAmount, postFrame.letterboxAmount);
+
     document.body.dataset.playerX = this.playerX.toFixed(2);
     document.body.dataset.playerY = this.playerY.toFixed(2);
     document.body.dataset.playerZ = this.playerZ.toFixed(2);
     document.body.dataset.cameraYaw = this.camYaw.toFixed(2);
     document.body.dataset.cameraDist = this.camDist.toFixed(2);
-    document.body.dataset.cutsceneStage = frame.stage;
+    document.body.dataset.cutsceneStage = postFrame.isPlaying ? postFrame.stage : frame.stage;
     document.body.dataset.timeScale = frame.timeScale.toFixed(2);
     document.body.dataset.bossHp = String(Math.round(this.vorgrathAI.hp));
     document.body.dataset.bossPhase = String(this.vorgrathAI.phase);
@@ -1172,18 +1873,20 @@ export class EclipseEngine {
     document.body.dataset.titleCard = String(frame.titleCardVisible);
     document.body.dataset.playerHp = String(Math.round(this.combat.hp));
     document.body.dataset.playerStamina = String(Math.round(this.combat.stamina));
+    document.body.dataset.deathCount = String(this.deathCount);
     document.body.dataset.weaponState = combatSnap.weaponStance;
     document.body.dataset.comboStep = String(combatSnap.comboStep);
     document.body.dataset.muted = String(this.sound.isMuted);
     document.body.dataset.outcome = this.outcome ?? 'none';
     document.body.dataset.souls = String(this.ritual.soulsCollected);
-    document.body.dataset.ritualReady = String(
-      this.ritual.canInteractAtAltar(this.playerX, this.playerZ),
-    );
-    document.body.dataset.nearAltar = String(
-      this.ritual.isNearAltar(this.playerX, this.playerZ),
-    );
-    document.body.dataset.ritualCompleted = String(this.ritual.ritualCompleted);
+    document.body.dataset.ritualReady = 'false';
+    document.body.dataset.nearAltar = 'false';
+    document.body.dataset.ritualCompleted = 'true';
+    document.body.dataset.vorgrathDefeated = String(this.vorgrathDefeatedInCampaign);
+    document.body.dataset.victoryCutsceneSeen = String(this.victoryCutsceneSeen);
+    document.body.dataset.idleSecretActive = String(this.idleInteraction.isActive);
+    document.body.dataset.idleSecretStage = this.idleInteraction.currentStage;
+    document.body.dataset.endingVisible = String(postFrame.isEndingScreen);
 
     if (force || this.screenState === 'playing') {
       this.onHudUpdate({
@@ -1201,13 +1904,16 @@ export class EclipseEngine {
         playerMaxStamina: this.combat.maxStamina,
         bossName: GAME_CONFIG.boss.name,
         bossTitle: GAME_CONFIG.boss.title,
+        bossFullName: GAME_CONFIG.boss.fullName,
         bossPhaseLabel: this.vorgrathAI.phaseLabel,
         bossHp: this.vorgrathAI.hp,
         bossMaxHp: this.vorgrathAI.maxHp,
-        bossHudVisible: frame.bossHudVisible,
+        bossHudVisible: frame.bossHudVisible && !this.vorgrathAI.isDead,
+        deathCount: this.deathCount,
+        deathFadeAmount: this.deathFadeAmount,
         cutsceneStage: frame.stage,
-        isPlayingCutscene: frame.isPlayingCutscene,
-        letterboxAmount: frame.letterboxAmount,
+        isPlayingCutscene: isAnyCutscenePlaying,
+        letterboxAmount: combinedLetterbox,
         titleCardVisible: frame.titleCardVisible,
         titleCardProgress: frame.titleCardProgress,
         isMuted: this.sound.isMuted,
@@ -1215,11 +1921,71 @@ export class EclipseEngine {
         timeScale: frame.timeScale,
         soulsCollected: this.ritual.soulsCollected,
         totalSouls: this.ritual.totalSouls,
-        ritualReady: this.ritual.canInteractAtAltar(this.playerX, this.playerZ),
-        nearAltar: this.ritual.isNearAltar(this.playerX, this.playerZ),
-        isChannelingRitual: this.ritual.isChanneling,
-        ritualCompleted: this.ritual.ritualCompleted,
+        ritualReady: false,
+        nearAltar: false,
+        isChannelingRitual: false,
+        ritualCompleted: true,
+        sanctumPromptVisible: sanctumInfo.inRange && !isAnyCutscenePlaying && this.pendingEndOutcome !== 'defeat',
+        sanctumPromptText: sanctumInfo.promptText,
+        sanctumDialogOpen: this.sanctumDialogOpen,
+        sanctumTitle: sanctumInfo.title,
+        sanctumStatusLabel: sanctumInfo.statusLabel,
+        sanctumBody: sanctumInfo.body,
+        vorgrathDefeatedInCampaign: this.vorgrathDefeatedInCampaign,
+        victoryCutsceneSeen: this.victoryCutsceneSeen,
+        victoryToastText: this.victoryToastText,
+        pantheonCard: postFrame.pantheonCard,
+        blackoutOpacity: postFrame.blackoutOpacity,
+        endingReveal: postFrame.endingReveal,
+        idleSecretActive: this.idleInteraction.isActive,
+        idleSecretStage: this.idleInteraction.currentStage,
       });
+    }
+  }
+
+  private loadCampaignState(): {
+    deathCount: number;
+    vorgrathDefeatedInCampaign: boolean;
+    victoryCutsceneSeen: boolean;
+  } {
+    try {
+      if (typeof localStorage === 'undefined') {
+        return { deathCount: 0, vorgrathDefeatedInCampaign: false, victoryCutsceneSeen: false };
+      }
+      const raw = localStorage.getItem('eclipse_reino_sem_deus_campaign_v1');
+      if (!raw) {
+        return { deathCount: 0, vorgrathDefeatedInCampaign: false, victoryCutsceneSeen: false };
+      }
+      const parsed = JSON.parse(raw) as {
+        deathCount?: unknown;
+        vorgrathDefeatedInCampaign?: unknown;
+        victoryCutsceneSeen?: unknown;
+      };
+      const deathCount =
+        typeof parsed.deathCount === 'number' && Number.isFinite(parsed.deathCount) && parsed.deathCount >= 0
+          ? Math.floor(parsed.deathCount)
+          : 0;
+      const vorgrathDefeatedInCampaign = parsed.vorgrathDefeatedInCampaign === true;
+      const victoryCutsceneSeen = parsed.victoryCutsceneSeen === true;
+      return { deathCount, vorgrathDefeatedInCampaign, victoryCutsceneSeen };
+    } catch {
+      return { deathCount: 0, vorgrathDefeatedInCampaign: false, victoryCutsceneSeen: false };
+    }
+  }
+
+  private saveCampaignState(): void {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.setItem(
+        'eclipse_reino_sem_deus_campaign_v1',
+        JSON.stringify({
+          deathCount: this.deathCount,
+          vorgrathDefeatedInCampaign: this.vorgrathDefeatedInCampaign,
+          victoryCutsceneSeen: this.victoryCutsceneSeen,
+        }),
+      );
+    } catch {
+      // Ignore storage quota / restricted iframe errors gracefully
     }
   }
 
@@ -1233,6 +1999,7 @@ export class EclipseEngine {
 
     this.input.dispose();
     this.sound.dispose();
+    this.biomeVistas.dispose();
     this.stoneGuardians.dispose();
     this.vorgrath.dispose();
     this.warrior.dispose();

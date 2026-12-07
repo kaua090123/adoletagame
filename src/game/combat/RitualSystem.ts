@@ -44,7 +44,7 @@ export interface RitualUpdateResult {
   sentinelKilled: number;
   sentinelAttackStarted: boolean;
   sentinelSlamLanded: boolean;
-  playerHit: { damage: number; knockbackX: number; knockbackZ: number } | null;
+  playerHit: { damage: number; knockbackX: number; knockbackZ: number; originX: number; originZ: number } | null;
   ritualTriggered: boolean;
 }
 
@@ -52,6 +52,11 @@ const SENTINEL_SPAWNS: ReadonlyArray<{ id: string; x: number; z: number; yaw: nu
   { id: 'sentinel-west', x: -4.6, z: -15.4, yaw: 0.45 },
   { id: 'sentinel-east', x: 4.8, z: -16.6, yaw: -0.52 },
   { id: 'sentinel-north', x: 1.4, z: -20.4, yaw: -0.15 },
+];
+
+const PATROL_GUARDIAN_SPAWNS: ReadonlyArray<{ id: string; x: number; z: number; yaw: number }> = [
+  { id: 'guardian-west', x: -5.4, z: -4.4, yaw: 0.42 },
+  { id: 'guardian-east', x: 5.4, z: -6.2, yaw: -0.45 },
 ];
 
 export class RitualSystem {
@@ -67,6 +72,7 @@ export class RitualSystem {
   isChanneling = false;
   channelTimer = 0;
   ritualCompleted = false;
+  patrolOnlyMode = false;
 
   constructor() {
     this.reset();
@@ -90,6 +96,7 @@ export class RitualSystem {
   }
 
   reset(): void {
+    this.patrolOnlyMode = false;
     this.sentinels = SENTINEL_SPAWNS.map((s) => ({
       id: s.id,
       x: s.x,
@@ -114,6 +121,34 @@ export class RitualSystem {
     this.isChanneling = false;
     this.channelTimer = 0;
     this.ritualCompleted = false;
+  }
+
+  enableRuinPatrolMode(): void {
+    this.patrolOnlyMode = true;
+    this.ritualCompleted = true;
+    this.isChanneling = false;
+    this.channelTimer = 0;
+    this.souls = [];
+    this.soulsCollected = 0;
+    this.sentinels = PATROL_GUARDIAN_SPAWNS.map((s) => ({
+      id: s.id,
+      x: s.x,
+      z: s.z,
+      homeX: s.x,
+      homeZ: s.z,
+      yaw: s.yaw,
+      hp: 65,
+      maxHp: 65,
+      radius: 0.72,
+      state: 'idle',
+      stateTimer: 0,
+      stateDuration: 0,
+      attackCooldown: 0.45,
+      hitFlashTimer: 0,
+      hitPlayerThisSwing: false,
+      soulDropped: true,
+      lockedYaw: s.yaw,
+    }));
   }
 
   isNearAltar(playerX: number, playerZ: number): boolean {
@@ -147,6 +182,7 @@ export class RitualSystem {
     playerYaw: number,
     range: number,
     damage: number,
+    minDot = 0.28,
   ): { hitCount: number; killedCount: number } {
     let hitCount = 0;
     let killedCount = 0;
@@ -162,7 +198,14 @@ export class RitualSystem {
 
       if (dist > 0.12) {
         const dot = (dx / dist) * fwdX + (dz / dist) * fwdZ;
-        if (dot < -0.05) continue;
+        if (dot < minDot) continue;
+
+        const bladeCenterDist = Math.min(dist, range * 0.78);
+        const bladeX = playerX + fwdX * bladeCenterDist;
+        const bladeZ = playerZ + fwdZ * bladeCenterDist;
+        if (Math.hypot(s.x - bladeX, s.z - bladeZ) > s.radius + range * 0.52) {
+          continue;
+        }
       }
 
       hitCount++;
@@ -226,12 +269,12 @@ export class RitualSystem {
       ritualTriggered: false,
     };
 
-    if (this.ritualCompleted) {
+    if (this.ritualCompleted && !this.patrolOnlyMode) {
       return result;
     }
 
-    // 1. Ritual altar channeling countdown
-    if (this.isChanneling) {
+    // 1. Ritual altar channeling countdown (skipped in patrolOnlyMode)
+    if (!this.patrolOnlyMode && this.isChanneling) {
       this.channelTimer += dt;
       if (this.channelTimer >= this.channelDuration) {
         this.isChanneling = false;
@@ -368,6 +411,8 @@ export class RitualSystem {
               damage: 12,
               knockbackX: (dx / len) * 3.6,
               knockbackZ: (dz / len) * 3.6,
+              originX: s.x,
+              originZ: s.z,
             };
           }
         }

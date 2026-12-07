@@ -1,10 +1,14 @@
 import { GAME_CONFIG } from '../config';
-import { clampNumber } from '../math';
+import { clampNumber, normalizeAngle } from '../math';
 
 export type PlayerActionState =
   | 'idle'
   | 'moving'
   | 'running'
+  | 'blocking'
+  | 'jump_takeoff'
+  | 'jumping'
+  | 'landing'
   | 'drawing'
   | 'attack_light_1'
   | 'attack_light_2'
@@ -17,11 +21,16 @@ export type PlayerActionState =
   | 'sheathing'
   | 'dead';
 
+export type JumpState = 'grounded' | 'takeoff' | 'airborne' | 'landing';
+
 export type WeaponStance = 'sheathed' | 'drawing' | 'combat_ready' | 'sheathing';
 
 export interface PlayerCombatSnapshot {
   actionState: PlayerActionState;
   weaponStance: WeaponStance;
+  jumpState: JumpState;
+  isGrounded: boolean;
+  verticalVelocity: number;
   comboStep: number;
   hp: number;
   maxHp: number;
@@ -31,12 +40,16 @@ export interface PlayerCombatSnapshot {
   dodgeDirX: number;
   dodgeDirZ: number;
   dodgeProgress: number;
+  jumpProgress: number;
+  landingProgress: number;
   attackProgress: number;
   drawProgress: number;
   sheatheProgress: number;
   hurtProgress: number;
   recoverProgress: number;
   interactProgress: number;
+  blockImpactProgress: number;
+  isBlocking: boolean;
   hasHitThisSwing: boolean;
   swordInHand: boolean;
 }
@@ -63,12 +76,15 @@ const SWING_DURATIONS: Record<
 export class PlayerCombatState {
   actionState: PlayerActionState = 'idle';
   weaponStance: WeaponStance = 'sheathed';
+  jumpState: JumpState = 'grounded';
   hp = GAME_CONFIG.player.maxHp;
   maxHp = GAME_CONFIG.player.maxHp;
   stamina = GAME_CONFIG.player.maxStamina;
   maxStamina = GAME_CONFIG.player.maxStamina;
+  verticalVelocity = 0;
 
   private stateTimer = 0;
+  private jumpTimer = 0;
   private staminaRegenDelayTimer = 0;
   private combatStanceTimer = 0;
   private dodgeDirX = 0;
@@ -77,9 +93,20 @@ export class PlayerCombatState {
   private hurtDuration = 0.34;
   private interactDuration = 0.82;
   private snareTimer = 0;
+  private blockImpactTimer = 0;
+  private blockImpactDuration = 0.22;
   private hasHitThisSwing = false;
   private queuedAttackAfterDraw: 'light' | 'heavy' | null = null;
   private queuedComboType: 'light' | 'heavy' | null = null;
+  targetAimYaw: number | null = null;
+
+  get isBlocking(): boolean {
+    return this.actionState === 'blocking';
+  }
+
+  get isGrounded(): boolean {
+    return this.jumpState === 'grounded' || this.jumpState === 'takeoff' || this.jumpState === 'landing';
+  }
 
   get isInvulnerable(): boolean {
     if (this.actionState !== 'dodging') return false;
@@ -91,6 +118,9 @@ export class PlayerCombatState {
 
   get isActionLocked(): boolean {
     return (
+      this.actionState === 'jump_takeoff' ||
+      this.actionState === 'jumping' ||
+      this.actionState === 'landing' ||
       this.actionState === 'drawing' ||
       this.actionState === 'dodging' ||
       isAttackState(this.actionState) ||
@@ -124,15 +154,20 @@ export class PlayerCombatState {
   reset(): void {
     this.actionState = 'idle';
     this.weaponStance = 'sheathed';
+    this.jumpState = 'grounded';
     this.hp = this.maxHp;
     this.stamina = this.maxStamina;
+    this.verticalVelocity = 0;
     this.stateTimer = 0;
+    this.jumpTimer = 0;
     this.staminaRegenDelayTimer = 0;
     this.combatStanceTimer = 0;
     this.snareTimer = 0;
+    this.blockImpactTimer = 0;
     this.hasHitThisSwing = false;
     this.queuedAttackAfterDraw = null;
     this.queuedComboType = null;
+    this.targetAimYaw = null;
   }
 
   applySnare(duration: number): void {
@@ -140,8 +175,49 @@ export class PlayerCombatState {
     this.snareTimer = Math.max(this.snareTimer, duration);
   }
 
+  tryStartJump(): boolean {
+    if (
+      this.jumpState !== 'grounded' ||
+      this.isSnared ||
+      this.actionState === 'dead' ||
+      this.actionState === 'dodging' ||
+      this.actionState === 'hurt' ||
+      this.actionState === 'interacting' ||
+      this.actionState === 'drawing' ||
+      this.actionState === 'recovering' ||
+      isAttackState(this.actionState)
+    ) {
+      return false;
+    }
+
+    // Finish sheathing gracefully if jumping while putting sword away
+    if (this.weaponStance === 'sheathing') {
+      this.weaponStance = this.stateTimer >= GAME_CONFIG.player.sheatheDuration * 0.6 ? 'sheathed' : 'combat_ready';
+    }
+    this.blockImpactTimer = 0;
+
+    this.jumpState = 'takeoff';
+    this.jumpTimer = 0;
+    this.actionState = 'jump_takeoff';
+    this.stateTimer = 0;
+    this.verticalVelocity = 0;
+    return true;
+  }
+
+  notifyLanded(): void {
+    if (this.jumpState !== 'airborne') return;
+    this.jumpState = 'landing';
+    this.jumpTimer = 0;
+    this.verticalVelocity = 0;
+    if (this.actionState !== 'dead' && this.actionState !== 'hurt') {
+      this.actionState = 'landing';
+      this.stateTimer = 0;
+    }
+  }
+
   tryStartInteract(): boolean {
     if (
+      this.jumpState !== 'grounded' ||
       this.actionState === 'dead' ||
       this.actionState === 'dodging' ||
       this.actionState === 'hurt' ||
@@ -158,6 +234,7 @@ export class PlayerCombatState {
 
   tryStartDodge(dirX: number, dirZ: number): boolean {
     if (
+      this.jumpState !== 'grounded' ||
       this.actionState === 'dead' ||
       this.actionState === 'dodging' ||
       this.actionState === 'hurt'
@@ -187,19 +264,87 @@ export class PlayerCombatState {
     this.staminaRegenDelayTimer = GAME_CONFIG.player.staminaRegenDelay;
     this.queuedAttackAfterDraw = null;
     this.queuedComboType = null;
-    if (this.weaponStance === 'sheathing' || this.weaponStance === 'drawing') {
-      this.weaponStance = 'combat_ready';
-      this.combatStanceTimer = GAME_CONFIG.player.weaponSheathDelay;
+
+    // Preserve exact physical sword location without teleporting between hand & scabbard
+    if (this.weaponStance === 'drawing') {
+      if (this.stateTimer >= GAME_CONFIG.player.drawDuration * 0.48) {
+        this.weaponStance = 'combat_ready';
+        this.combatStanceTimer = GAME_CONFIG.player.weaponSheathDelay;
+      } else {
+        this.weaponStance = 'sheathed';
+      }
+    } else if (this.weaponStance === 'sheathing') {
+      if (this.stateTimer >= GAME_CONFIG.player.sheatheDuration * 0.6) {
+        this.weaponStance = 'sheathed';
+      } else {
+        this.weaponStance = 'combat_ready';
+        this.combatStanceTimer = GAME_CONFIG.player.weaponSheathDelay;
+      }
     }
+
     this.actionState = 'dodging';
     this.stateTimer = 0;
     this.snareTimer = 0;
     return true;
   }
 
-  tryStartAttack(type: 'light' | 'heavy'): { started: boolean; drewSword: boolean } {
-    if (this.actionState === 'dead' || this.actionState === 'dodging' || this.actionState === 'hurt') {
+  setBlockDesired(desired: boolean, aimYaw?: number): boolean {
+    if (
+      this.jumpState !== 'grounded' ||
+      this.actionState === 'dead' ||
+      this.actionState === 'dodging' ||
+      this.actionState === 'hurt' ||
+      this.actionState === 'interacting' ||
+      this.actionState === 'drawing' ||
+      isAttackState(this.actionState) ||
+      this.actionState === 'recovering'
+    ) {
+      return false;
+    }
+
+    if (desired) {
+      const minRaise =
+        this.actionState === 'blocking' ? 0.1 : GAME_CONFIG.player.shieldMinStaminaToRaise;
+      if (this.stamina < minRaise) {
+        if (this.actionState === 'blocking') {
+          this.actionState = 'idle';
+          this.stateTimer = 0;
+        }
+        return false;
+      }
+      if (this.weaponStance === 'sheathing') {
+        this.weaponStance =
+          this.stateTimer >= GAME_CONFIG.player.sheatheDuration * 0.6 ? 'sheathed' : 'combat_ready';
+      }
+      if (aimYaw !== undefined) {
+        this.targetAimYaw = normalizeAngle(aimYaw);
+      }
+      if (this.actionState !== 'blocking') {
+        this.actionState = 'blocking';
+        this.stateTimer = 0;
+      }
+      return true;
+    }
+
+    if (this.actionState === 'blocking') {
+      this.actionState = 'idle';
+      this.stateTimer = 0;
+    }
+    return false;
+  }
+
+  tryStartAttack(type: 'light' | 'heavy', aimYaw?: number): { started: boolean; drewSword: boolean } {
+    if (
+      this.jumpState !== 'grounded' ||
+      this.actionState === 'dead' ||
+      this.actionState === 'dodging' ||
+      this.actionState === 'hurt'
+    ) {
       return { started: false, drewSword: false };
+    }
+
+    if (aimYaw !== undefined) {
+      this.targetAimYaw = normalizeAngle(aimYaw);
     }
 
     // Queue next combo step when mid-swing during combo window
@@ -223,19 +368,19 @@ export class PlayerCombatState {
       return { started: false, drewSword: false };
     }
 
-    if (this.actionState === 'recovering') {
-      if (this.stateTimer < GAME_CONFIG.player.dodgeRecovery * 0.55) {
-        this.queuedComboType = type;
-        return { started: false, drewSword: false };
-      }
-    }
-
     const cost =
       type === 'light'
         ? GAME_CONFIG.player.lightAttackCost
         : GAME_CONFIG.player.heavyAttackCost;
     if (this.stamina < cost) {
       return { started: false, drewSword: false };
+    }
+
+    if (this.actionState === 'recovering') {
+      if (this.stateTimer < GAME_CONFIG.player.dodgeRecovery * 0.55) {
+        this.queuedComboType = type;
+        return { started: false, drewSword: false };
+      }
     }
 
     // If sword is currently sheathed on the back, smoothly draw it first before swinging
@@ -248,7 +393,16 @@ export class PlayerCombatState {
       return { started: true, drewSword: true };
     }
 
-    // If mid-sheathing, cancel sheathing and attack right away
+    // If mid-sheathing: only cancel immediately if sword is still in hand; otherwise finish draw
+    if (this.weaponStance === 'sheathing' && this.stateTimer >= GAME_CONFIG.player.sheatheDuration * 0.6) {
+      this.weaponStance = 'drawing';
+      this.actionState = 'drawing';
+      this.stateTimer = 0;
+      this.queuedAttackAfterDraw = type;
+      this.queuedComboType = null;
+      return { started: true, drewSword: true };
+    }
+
     this.weaponStance = 'combat_ready';
     const swingState = type === 'light' ? 'attack_light_1' : 'attack_heavy';
     return { started: this.beginSwing(swingState, cost), drewSword: false };
@@ -271,31 +425,76 @@ export class PlayerCombatState {
     return true;
   }
 
-  /**
-   * Returns active swing window parameters if mid-arc and hasn't dealt damage yet (used for multi-target sentinels).
-   */
-  getActiveSwingWindow(): { active: boolean; range: number; damage: number; comboStep: number } {
-    if (this.hasHitThisSwing || !isAttackState(this.actionState)) {
-      return { active: false, range: 0, damage: 0, comboStep: 0 };
+  private getSwingWindowSpec(): {
+    minP: number;
+    maxP: number;
+    minDot: number;
+    range: number;
+    damage: number;
+  } | null {
+    switch (this.actionState) {
+      case 'attack_light_1':
+        return {
+          minP: 0.28,
+          maxP: 0.72,
+          minDot: 0.34,
+          range: GAME_CONFIG.player.lightAttackRange,
+          damage: GAME_CONFIG.player.lightAttackDamage,
+        };
+      case 'attack_light_2':
+        return {
+          minP: 0.24,
+          maxP: 0.74,
+          minDot: 0.25,
+          range: GAME_CONFIG.player.lightAttackRange,
+          damage: GAME_CONFIG.player.lightAttackDamage,
+        };
+      case 'attack_light_3':
+        return {
+          minP: 0.26,
+          maxP: 0.76,
+          minDot: 0.16,
+          range: GAME_CONFIG.player.lightAttackRange + 0.35,
+          damage: GAME_CONFIG.player.comboFinisherDamage,
+        };
+      case 'attack_heavy':
+        return {
+          minP: 0.42,
+          maxP: 0.78,
+          minDot: 0.42,
+          range: GAME_CONFIG.player.heavyAttackRange,
+          damage: GAME_CONFIG.player.heavyAttackDamage,
+        };
+      default:
+        return null;
+    }
+  }
+
+  getActiveSwingWindow(): {
+    active: boolean;
+    range: number;
+    damage: number;
+    comboStep: number;
+    minDot: number;
+  } {
+    if (this.hasHitThisSwing) {
+      return { active: false, range: 0, damage: 0, comboStep: 0, minDot: 0.3 };
+    }
+    const spec = this.getSwingWindowSpec();
+    if (!spec) {
+      return { active: false, range: 0, damage: 0, comboStep: 0, minDot: 0.3 };
     }
     const progress = this.stateTimer / this.attackDuration;
-    if (progress < 0.24 || progress > 0.74) {
-      return { active: false, range: 0, damage: 0, comboStep: 0 };
+    if (progress < spec.minP || progress > spec.maxP) {
+      return { active: false, range: 0, damage: 0, comboStep: 0, minDot: spec.minDot };
     }
-    const range =
-      this.actionState === 'attack_heavy'
-        ? GAME_CONFIG.player.heavyAttackRange
-        : this.actionState === 'attack_light_3'
-          ? GAME_CONFIG.player.lightAttackRange + 0.35
-          : GAME_CONFIG.player.lightAttackRange;
-
-    let damage = GAME_CONFIG.player.lightAttackDamage;
-    if (this.actionState === 'attack_light_3') {
-      damage = GAME_CONFIG.player.comboFinisherDamage;
-    } else if (this.actionState === 'attack_heavy') {
-      damage = GAME_CONFIG.player.heavyAttackDamage;
-    }
-    return { active: true, range, damage, comboStep: this.comboStep };
+    return {
+      active: true,
+      range: spec.range,
+      damage: spec.damage,
+      comboStep: this.comboStep,
+      minDot: spec.minDot,
+    };
   }
 
   markSwingHit(): void {
@@ -303,9 +502,6 @@ export class PlayerCombatState {
     this.combatStanceTimer = GAME_CONFIG.player.weaponSheathDelay;
   }
 
-  /**
-   * Returns hit result if the current swing is in its active arc and hasn't dealt damage yet.
-   */
   consumeActiveAttackHit(
     playerX: number,
     playerZ: number,
@@ -314,35 +510,40 @@ export class PlayerCombatState {
     targetZ: number,
     targetRadius: number,
   ): { hit: boolean; damage: number; comboStep: number } {
-    if (this.hasHitThisSwing || !isAttackState(this.actionState)) {
+    if (this.hasHitThisSwing) {
+      return { hit: false, damage: 0, comboStep: 0 };
+    }
+    const spec = this.getSwingWindowSpec();
+    if (!spec) {
       return { hit: false, damage: 0, comboStep: 0 };
     }
 
     const progress = this.stateTimer / this.attackDuration;
-    if (progress < 0.26 || progress > 0.72) {
+    if (progress < spec.minP || progress > spec.maxP) {
       return { hit: false, damage: 0, comboStep: 0 };
     }
-
-    const range =
-      this.actionState === 'attack_heavy'
-        ? GAME_CONFIG.player.heavyAttackRange
-        : this.actionState === 'attack_light_3'
-          ? GAME_CONFIG.player.lightAttackRange + 0.35
-          : GAME_CONFIG.player.lightAttackRange;
 
     const dx = targetX - playerX;
     const dz = targetZ - playerZ;
     const dist = Math.hypot(dx, dz);
-    if (dist > range + targetRadius) {
+    if (dist > spec.range + targetRadius) {
       return { hit: false, damage: 0, comboStep: 0 };
     }
 
-    if (dist > 0.1) {
+    if (dist > 0.12) {
       const fwdX = Math.sin(playerYaw);
       const fwdZ = Math.cos(playerYaw);
       const dot = (dx / dist) * fwdX + (dz / dist) * fwdZ;
-      const minDot = this.actionState === 'attack_light_2' ? 0.05 : 0.16;
-      if (dot < minDot) {
+      if (dot < spec.minDot) {
+        return { hit: false, damage: 0, comboStep: 0 };
+      }
+
+      // Verify blade arc reach actually intersects the target's body volume
+      const bladeCenterDist = Math.min(dist, spec.range * 0.78);
+      const bladeX = playerX + fwdX * bladeCenterDist;
+      const bladeZ = playerZ + fwdZ * bladeCenterDist;
+      const bladeToTarget = Math.hypot(targetX - bladeX, targetZ - bladeZ);
+      if (bladeToTarget > targetRadius + spec.range * 0.52) {
         return { hit: false, damage: 0, comboStep: 0 };
       }
     }
@@ -350,14 +551,92 @@ export class PlayerCombatState {
     this.hasHitThisSwing = true;
     this.combatStanceTimer = GAME_CONFIG.player.weaponSheathDelay;
 
-    let damage = GAME_CONFIG.player.lightAttackDamage;
-    if (this.actionState === 'attack_light_3') {
-      damage = GAME_CONFIG.player.comboFinisherDamage;
-    } else if (this.actionState === 'attack_heavy') {
-      damage = GAME_CONFIG.player.heavyAttackDamage;
+    return { hit: true, damage: spec.damage, comboStep: this.comboStep };
+  }
+
+  evaluateIncomingHit(
+    damage: number,
+    originX: number,
+    originZ: number,
+    playerX: number,
+    playerZ: number,
+    playerYaw: number,
+    applyHurtStagger = true,
+  ): {
+    applied: boolean;
+    blocked: boolean;
+    guardBroken: boolean;
+    killed: boolean;
+    remainingDamage: number;
+  } {
+    if (this.actionState === 'dead' || this.isInvulnerable) {
+      return {
+        applied: false,
+        blocked: false,
+        guardBroken: false,
+        killed: false,
+        remainingDamage: 0,
+      };
     }
 
-    return { hit: true, damage, comboStep: this.comboStep };
+    if (this.actionState === 'blocking') {
+      const dx = originX - playerX;
+      const dz = originZ - playerZ;
+      const dist = Math.hypot(dx, dz);
+      const fwdX = Math.sin(playerYaw);
+      const fwdZ = Math.cos(playerYaw);
+      const dot = dist > 0.05 ? (dx / dist) * fwdX + (dz / dist) * fwdZ : 1;
+
+      if (dot >= GAME_CONFIG.player.shieldBlockArcCos) {
+        const staminaDrain = damage * GAME_CONFIG.player.shieldStaminaDrainPerDamage;
+        this.stamina = clampNumber(this.stamina - staminaDrain, 0, this.maxStamina);
+        this.staminaRegenDelayTimer = GAME_CONFIG.player.staminaRegenDelay * 1.15;
+        this.blockImpactTimer = this.blockImpactDuration;
+
+        if (this.stamina <= 0.5) {
+          const breakDamage = Math.max(1, Math.round(damage * 0.55));
+          const res = this.receiveDamage(breakDamage, true);
+          return {
+            applied: res.applied,
+            blocked: true,
+            guardBroken: true,
+            killed: res.killed,
+            remainingDamage: breakDamage,
+          };
+        }
+
+        const chipDamage =
+          damage <= 6
+            ? 0
+            : Math.max(1, Math.round(damage * (1 - GAME_CONFIG.player.shieldDamageReduction)));
+        if (chipDamage > 0) {
+          const res = this.receiveDamage(chipDamage, false);
+          return {
+            applied: res.applied,
+            blocked: true,
+            guardBroken: false,
+            killed: res.killed,
+            remainingDamage: chipDamage,
+          };
+        }
+        return {
+          applied: false,
+          blocked: true,
+          guardBroken: false,
+          killed: false,
+          remainingDamage: 0,
+        };
+      }
+    }
+
+    const res = this.receiveDamage(damage, applyHurtStagger);
+    return {
+      applied: res.applied,
+      blocked: false,
+      guardBroken: false,
+      killed: res.killed,
+      remainingDamage: damage,
+    };
   }
 
   receiveDamage(amount: number, applyHurtStagger = true): { applied: boolean; killed: boolean } {
@@ -368,18 +647,30 @@ export class PlayerCombatState {
     if (this.hp <= 0) {
       this.actionState = 'dead';
       this.stateTimer = 0;
+      this.blockImpactTimer = 0;
       this.queuedComboType = null;
       this.queuedAttackAfterDraw = null;
       return { applied: true, killed: true };
     }
 
     if (applyHurtStagger) {
+      const prevTimer = this.stateTimer;
       this.actionState = 'hurt';
       this.stateTimer = 0;
+      this.blockImpactTimer = 0;
       this.queuedComboType = null;
       this.queuedAttackAfterDraw = null;
-      if (this.weaponStance === 'sheathing' || this.weaponStance === 'drawing') {
-        this.weaponStance = 'combat_ready';
+
+      if (this.weaponStance === 'drawing') {
+        this.weaponStance =
+          prevTimer >= GAME_CONFIG.player.drawDuration * 0.48
+            ? 'combat_ready'
+            : 'sheathed';
+      } else if (this.weaponStance === 'sheathing') {
+        this.weaponStance =
+          prevTimer >= GAME_CONFIG.player.sheatheDuration * 0.6
+            ? 'sheathed'
+            : 'combat_ready';
       }
       if (this.weaponStance === 'combat_ready') {
         this.combatStanceTimer = Math.max(this.combatStanceTimer, 2.5);
@@ -398,18 +689,23 @@ export class PlayerCombatState {
     comboAdvanced: PlayerActionState | null;
     startedSheathing: boolean;
     finishedSheathing: boolean;
+    jumpLaunched: boolean;
   } {
     let comboAdvanced: PlayerActionState | null = null;
     let startedSheathing = false;
     let finishedSheathing = false;
+    let jumpLaunched = false;
 
     if (this.actionState === 'dead') {
-      return { comboAdvanced, startedSheathing, finishedSheathing };
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
     this.stateTimer += dt;
     if (this.snareTimer > 0) {
       this.snareTimer = Math.max(0, this.snareTimer - dt);
+    }
+    if (this.blockImpactTimer > 0) {
+      this.blockImpactTimer = Math.max(0, this.blockImpactTimer - dt);
     }
 
     // Keep weapon combat-ready while enemy is close or actively engaged
@@ -423,6 +719,41 @@ export class PlayerCombatState {
       ) {
         this.combatStanceTimer = Math.max(0, this.combatStanceTimer - dt);
       }
+    }
+
+    if (this.jumpState === 'takeoff') {
+      this.jumpTimer += dt;
+      this.regenStamina(dt);
+      if (this.jumpTimer >= GAME_CONFIG.player.jumpTakeoffDuration) {
+        this.jumpState = 'airborne';
+        this.jumpTimer = 0;
+        this.verticalVelocity = GAME_CONFIG.player.jumpVelocity;
+        this.actionState = 'jumping';
+        this.stateTimer = 0;
+        jumpLaunched = true;
+      }
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
+    }
+
+    if (this.jumpState === 'airborne') {
+      this.jumpTimer += dt;
+      this.regenStamina(dt);
+      if (this.actionState !== 'hurt' || this.stateTimer >= this.hurtDuration) {
+        this.actionState = 'jumping';
+      }
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
+    }
+
+    if (this.jumpState === 'landing') {
+      this.jumpTimer += dt;
+      this.regenStamina(dt);
+      if (this.jumpTimer >= GAME_CONFIG.player.jumpLandingDuration) {
+        this.jumpState = 'grounded';
+        this.jumpTimer = 0;
+        this.actionState = hasMoveInput ? 'moving' : 'idle';
+        this.stateTimer = 0;
+      }
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
     if (this.actionState === 'drawing') {
@@ -441,7 +772,7 @@ export class PlayerCombatState {
           this.stateTimer = 0;
         }
       }
-      return { comboAdvanced, startedSheathing, finishedSheathing };
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
     if (this.actionState === 'dodging') {
@@ -449,7 +780,7 @@ export class PlayerCombatState {
         this.actionState = 'recovering';
         this.stateTimer = 0;
       }
-      return { comboAdvanced, startedSheathing, finishedSheathing };
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
     if (this.actionState === 'hurt') {
@@ -457,7 +788,7 @@ export class PlayerCombatState {
         this.actionState = hasMoveInput ? 'moving' : 'idle';
         this.stateTimer = 0;
       }
-      return { comboAdvanced, startedSheathing, finishedSheathing };
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
     if (this.actionState === 'interacting') {
@@ -466,7 +797,7 @@ export class PlayerCombatState {
         this.actionState = hasMoveInput ? 'moving' : 'idle';
         this.stateTimer = 0;
       }
-      return { comboAdvanced, startedSheathing, finishedSheathing };
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
     if (isAttackState(this.actionState)) {
@@ -490,7 +821,7 @@ export class PlayerCombatState {
         }
         if (this.beginSwing(nextSwing, cost)) {
           comboAdvanced = nextSwing;
-          return { comboAdvanced, startedSheathing, finishedSheathing };
+          return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
         }
       }
 
@@ -499,7 +830,7 @@ export class PlayerCombatState {
         this.stateTimer = 0;
         this.queuedComboType = null;
       }
-      return { comboAdvanced, startedSheathing, finishedSheathing };
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
     if (this.actionState === 'recovering') {
@@ -514,17 +845,16 @@ export class PlayerCombatState {
           const swing = queued === 'light' ? 'attack_light_1' : 'attack_heavy';
           if (this.beginSwing(swing, cost)) {
             comboAdvanced = swing;
-            return { comboAdvanced, startedSheathing, finishedSheathing };
+            return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
           }
         }
         this.actionState = hasMoveInput ? 'moving' : 'idle';
         this.stateTimer = 0;
       }
-      return { comboAdvanced, startedSheathing, finishedSheathing };
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
     if (this.actionState === 'sheathing') {
-      // Allow immediate stamina regen while sheathing
       this.regenStamina(dt);
       if (this.stateTimer >= GAME_CONFIG.player.sheatheDuration) {
         this.weaponStance = 'sheathed';
@@ -532,10 +862,9 @@ export class PlayerCombatState {
         this.stateTimer = 0;
         finishedSheathing = true;
       }
-      return { comboAdvanced, startedSheathing, finishedSheathing };
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
-    // Free locomotion states: sheath sword only after combat inactivity + boss not threatening
     if (
       this.weaponStance === 'combat_ready' &&
       this.combatStanceTimer <= 0 &&
@@ -545,7 +874,13 @@ export class PlayerCombatState {
       this.actionState = 'sheathing';
       this.stateTimer = 0;
       startedSheathing = true;
-      return { comboAdvanced, startedSheathing, finishedSheathing };
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
+    }
+
+    if (this.actionState === 'blocking') {
+      // Regenerate stamina slowly while bracing behind shield
+      this.regenStamina(dt * 0.28);
+      return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
     }
 
     if (hasMoveInput && wantsSprint && this.stamina > 4 && !this.isSnared) {
@@ -561,7 +896,7 @@ export class PlayerCombatState {
       this.regenStamina(dt);
     }
 
-    return { comboAdvanced, startedSheathing, finishedSheathing };
+    return { comboAdvanced, startedSheathing, finishedSheathing, jumpLaunched };
   }
 
   private regenStamina(dt: number): void {
@@ -580,6 +915,9 @@ export class PlayerCombatState {
     return {
       actionState: this.actionState,
       weaponStance: this.weaponStance,
+      jumpState: this.jumpState,
+      isGrounded: this.isGrounded,
+      verticalVelocity: this.verticalVelocity,
       comboStep: this.comboStep,
       hp: this.hp,
       maxHp: this.maxHp,
@@ -591,6 +929,16 @@ export class PlayerCombatState {
       dodgeProgress:
         this.actionState === 'dodging'
           ? clampNumber(this.stateTimer / GAME_CONFIG.player.dodgeDuration, 0, 1)
+          : 0,
+      jumpProgress:
+        this.jumpState === 'takeoff'
+          ? clampNumber(this.jumpTimer / GAME_CONFIG.player.jumpTakeoffDuration, 0, 1)
+          : this.jumpState === 'airborne'
+            ? clampNumber(this.jumpTimer / 0.65, 0, 1)
+            : 0,
+      landingProgress:
+        this.jumpState === 'landing'
+          ? clampNumber(this.jumpTimer / GAME_CONFIG.player.jumpLandingDuration, 0, 1)
           : 0,
       attackProgress: isAttackState(this.actionState)
         ? clampNumber(this.stateTimer / this.attackDuration, 0, 1)
@@ -615,6 +963,11 @@ export class PlayerCombatState {
         this.actionState === 'interacting'
           ? clampNumber(this.stateTimer / this.interactDuration, 0, 1)
           : 0,
+      blockImpactProgress:
+        this.blockImpactTimer > 0
+          ? clampNumber(this.blockImpactTimer / this.blockImpactDuration, 0, 1)
+          : 0,
+      isBlocking: this.actionState === 'blocking',
       hasHitThisSwing: this.hasHitThisSwing,
       swordInHand: this.swordInHand,
     };

@@ -76,6 +76,10 @@ export class InputState {
     return { forward, right };
   }
 
+  isBlockingHeld(): boolean {
+    return this.heldKeys.has('KeyF');
+  }
+
   releaseAll(): void {
     this.heldKeys.clear();
     this.justPressedKeys.clear();
@@ -93,6 +97,7 @@ export interface InputCallbacks {
   onResetPlayer?: () => void;
   onResetCamera?: () => void;
   onDodge?: () => void;
+  onJump?: () => void;
   onLightAttack?: () => void;
   onHeavyAttack?: () => void;
   onInteract?: () => void;
@@ -225,9 +230,15 @@ export class InputManager {
       return;
     }
 
-    if (event.code === 'Space' && !event.repeat) {
+    if (event.code === 'KeyQ' && !event.repeat) {
       event.preventDefault();
       this.callbacks.onDodge?.();
+      return;
+    }
+
+    if (event.code === 'Space' && !event.repeat) {
+      event.preventDefault();
+      this.callbacks.onJump?.();
       return;
     }
 

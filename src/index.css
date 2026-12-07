@@ -108,6 +108,14 @@ body,
   height: auto;
 }
 
+.eclipse-title-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  pointer-events: none;
+}
+
 .eclipse-cta-btn {
   pointer-events: auto;
   cursor: pointer;
@@ -128,10 +136,22 @@ body,
     transform 120ms ease;
 }
 
+.eclipse-cta-btn.secondary {
+  padding: 14px 24px;
+  border-color: var(--border-bronze);
+  background-color: rgba(14, 16, 24, 0.84);
+  font-size: 0.88rem;
+  color: var(--text-ash);
+}
+
 .eclipse-cta-btn:hover {
   background-color: rgba(42, 34, 28, 0.96);
   border-color: var(--accent-ember);
   transform: translateY(-1px);
+}
+
+.eclipse-cta-btn.secondary:hover {
+  color: var(--text-bone);
 }
 
 .eclipse-cta-btn:active {
@@ -456,31 +476,79 @@ body,
   text-transform: uppercase;
 }
 
+.eclipse-boss-title-epithet {
+  margin-top: 8px;
+  display: inline-block;
+  padding: 3px 12px;
+  background: rgba(154, 34, 22, 0.88);
+  border: 1px solid #d89248;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(0.84rem, 1.3vw, 1.04rem);
+  font-weight: 700;
+  letter-spacing: 0.28em;
+  color: #f8eedc;
+  text-transform: uppercase;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6);
+}
+
 /* ---------------- Player Combat Vitals ---------------- */
 .eclipse-vitals-panel {
   margin-top: 8px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  width: 248px;
-  padding: 7px 10px;
+  gap: 7px;
+  width: 268px;
+  padding: 8px 11px;
   background-color: var(--surface-iron);
   border: 1px solid var(--border-bronze);
   border-radius: 3px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 
+.eclipse-vital-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.eclipse-vital-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+  color: var(--text-ash);
+}
+
+.eclipse-vital-label {
+  font-family: 'Cinzel', Georgia, serif;
+  font-weight: 700;
+  color: var(--text-bone);
+}
+
+.eclipse-vital-num {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-bone);
+}
+
 .eclipse-bar-track {
   position: relative;
   width: 100%;
-  height: 9px;
-  background-color: rgba(8, 10, 14, 0.95);
-  border: 1px solid rgba(196, 154, 98, 0.24);
+  height: 10px;
+  background-color: rgba(8, 10, 14, 0.96);
+  border: 1px solid rgba(196, 154, 98, 0.26);
   overflow: hidden;
 }
 
 .eclipse-bar-track.stamina {
-  height: 6px;
+  height: 7px;
+}
+
+.eclipse-bar-track.stamina.low {
+  border-color: rgba(208, 72, 48, 0.85);
+  box-shadow: 0 0 8px rgba(208, 72, 48, 0.35);
 }
 
 .eclipse-bar-ghost,
@@ -497,8 +565,8 @@ body,
 }
 
 .eclipse-bar-fill.hp {
-  background-color: #9e241b;
-  transition: width 80ms linear;
+  background: linear-gradient(90deg, #741611 0%, #b52b20 100%);
+  transition: width 60ms linear;
 }
 
 .eclipse-bar-ghost.stamina {
@@ -507,8 +575,29 @@ body,
 }
 
 .eclipse-bar-fill.stamina {
-  background-color: #8f7237;
+  background: linear-gradient(90deg, #736026 0%, #c8a24b 100%);
   transition: width 40ms linear;
+}
+
+.eclipse-bar-track.stamina.low .eclipse-bar-fill.stamina {
+  background: linear-gradient(90deg, #873a24 0%, #c8643a 100%);
+}
+
+.eclipse-death-counter {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  background-color: var(--surface-iron);
+  border: 1px solid rgba(182, 72, 56, 0.48);
+  border-radius: 3px;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #e6cbbd;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
 }
 
 /* ---------------- Ritual Objectives & Altar Prompt ---------------- */
@@ -660,6 +749,407 @@ body,
   transition: width 90ms linear;
 }
 
+/* ---------------- Canvas Death Desaturation & Vignette ---------------- */
+.eclipse-canvas-mount {
+  --death-fade: 0;
+  filter: saturate(calc(1 - var(--death-fade) * 0.78)) brightness(calc(1 - var(--death-fade) * 0.42));
+  transition: filter 140ms linear;
+}
+
+.eclipse-death-vignette {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at 50% 48%,
+    rgba(6, 4, 6, 0.08) 18%,
+    rgba(18, 5, 5, 0.56) 68%,
+    rgba(4, 2, 3, 0.94) 100%
+  );
+  transition: opacity 120ms linear;
+}
+
+/* ---------------- Monumental Death Screen ("VOCÊ SUCUMBIU") ---------------- */
+.eclipse-death-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: radial-gradient(
+    ellipse at 50% 46%,
+    rgba(24, 6, 6, 0.48) 0%,
+    rgba(7, 5, 8, 0.84) 68%,
+    rgba(4, 4, 6, 0.94) 100%
+  );
+}
+
+.eclipse-death-band {
+  width: min(760px, 94vw);
+  padding: 36px 28px 34px;
+  background: linear-gradient(
+    90deg,
+    rgba(8, 6, 8, 0) 0%,
+    rgba(16, 8, 10, 0.94) 18%,
+    rgba(22, 9, 10, 0.96) 50%,
+    rgba(16, 8, 10, 0.94) 82%,
+    rgba(8, 6, 8, 0) 100%
+  );
+  border-top: 1px solid rgba(186, 64, 48, 0.52);
+  border-bottom: 1px solid rgba(186, 64, 48, 0.52);
+  text-align: center;
+}
+
+.eclipse-death-kicker {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.34em;
+  color: #c8965d;
+  text-transform: uppercase;
+  margin-bottom: 10px;
+}
+
+.eclipse-death-title {
+  margin: 0;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(2.4rem, 6vw, 4.4rem);
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: #c83324;
+  text-shadow:
+    0 6px 26px rgba(0, 0, 0, 0.95),
+    0 0 36px rgba(176, 36, 24, 0.55);
+}
+
+.eclipse-death-sub {
+  margin: 14px auto 0;
+  max-width: 520px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: #cec5b6;
+}
+
+.eclipse-death-stat-row {
+  margin: 18px auto 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 18px;
+  background-color: rgba(18, 11, 13, 0.9);
+  border: 1px solid rgba(196, 154, 98, 0.38);
+  border-radius: 3px;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: #ebd6bd;
+}
+
+.eclipse-death-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+}
+
+.eclipse-death-actions .eclipse-modal-btn {
+  width: auto;
+  min-width: 210px;
+  padding: 13px 26px;
+}
+
+/* ---------------- Sanctum Inspection Modal ---------------- */
+.eclipse-sanctum-card {
+  width: min(520px, 92vw);
+  padding: 28px 26px;
+  background-color: rgba(12, 14, 21, 0.97);
+  border: 1px solid var(--border-bronze-strong);
+  border-radius: 4px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.88);
+}
+
+.eclipse-sanctum-status {
+  margin: -10px 0 14px;
+  text-align: center;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--accent-ember);
+}
+
+.eclipse-sanctum-body {
+  margin: 0 0 18px;
+  font-size: 0.88rem;
+  line-height: 1.58;
+  color: var(--text-bone);
+  text-align: center;
+}
+
+.eclipse-sanctum-seals {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.eclipse-sanctum-seal {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  background-color: rgba(20, 23, 33, 0.92);
+  border: 1px solid rgba(196, 154, 98, 0.24);
+  border-radius: 3px;
+  font-size: 0.78rem;
+  color: var(--text-ash);
+}
+
+.eclipse-sanctum-seal.awakened {
+  border-color: rgba(232, 154, 58, 0.78);
+  background-color: rgba(42, 26, 14, 0.9);
+  color: #f6e6cd;
+}
+
+.eclipse-sanctum-seal strong {
+  font-family: 'Cinzel', Georgia, serif;
+  letter-spacing: 0.08em;
+}
+
+/* ---------------- Post-Victory Pantheon Overlay (God-of-War Inspired) ---------------- */
+.eclipse-pantheon-overlay {
+  position: fixed;
+  left: 50%;
+  bottom: 12vh;
+  transform: translateX(-50%);
+  width: min(760px, 90vw);
+  z-index: 16;
+  pointer-events: none;
+  text-align: center;
+  padding: 20px 28px 22px;
+  background: linear-gradient(
+    90deg,
+    rgba(9, 10, 15, 0) 0%,
+    rgba(11, 13, 20, 0.92) 16%,
+    rgba(14, 15, 22, 0.95) 50%,
+    rgba(11, 13, 20, 0.92) 84%,
+    rgba(9, 10, 15, 0) 100%
+  );
+  border-top: 1px solid rgba(216, 168, 102, 0.65);
+  border-bottom: 1px solid rgba(216, 168, 102, 0.65);
+  transition: opacity 220ms ease;
+}
+
+.eclipse-pantheon-overlay.veiled {
+  border-top-color: rgba(124, 142, 174, 0.48);
+  border-bottom-color: rgba(124, 142, 174, 0.48);
+}
+
+.eclipse-pantheon-kicker {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.28em;
+  color: var(--accent-ember);
+  margin-bottom: 6px;
+}
+
+.eclipse-pantheon-overlay.veiled .eclipse-pantheon-kicker {
+  color: #96a8c6;
+}
+
+.eclipse-pantheon-name {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(1.85rem, 3.9vw, 3rem);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: #f4ebd9;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.95);
+}
+
+.eclipse-pantheon-title {
+  margin-top: 4px;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(0.88rem, 1.4vw, 1.08rem);
+  letter-spacing: 0.22em;
+  color: #d6b685;
+}
+
+.eclipse-pantheon-overlay.veiled .eclipse-pantheon-title {
+  color: #aebcd4;
+}
+
+.eclipse-pantheon-caption {
+  margin-top: 8px;
+  font-size: 0.84rem;
+  color: var(--text-ash);
+  letter-spacing: 0.04em;
+}
+
+/* ---------------- Non-blocking Victory / Milestone Toast ---------------- */
+.eclipse-victory-toast {
+  position: fixed;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 13;
+  padding: 10px 22px;
+  background-color: rgba(14, 16, 24, 0.94);
+  border: 1px solid var(--border-bronze-strong);
+  border-radius: 3px;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: #f4e6cc;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+  text-align: center;
+}
+
+/* ---------------- Hard Cut to Black & ECLIPSE Demo Ending Screen ---------------- */
+.eclipse-blackout-curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 24;
+  background-color: #030305;
+  pointer-events: none;
+}
+
+.eclipse-ending-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 20px;
+  background: radial-gradient(
+    ellipse at 50% 38%,
+    rgba(24, 16, 12, 0.42) 0%,
+    rgba(6, 6, 9, 0.96) 58%,
+    #020204 100%
+  );
+  overflow-y: auto;
+}
+
+.eclipse-ending-embers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 22% 76%, rgba(216, 146, 72, 0.14) 0, transparent 18%),
+    radial-gradient(circle at 78% 68%, rgba(182, 110, 255, 0.12) 0, transparent 20%),
+    radial-gradient(circle at 50% 24%, rgba(223, 151, 76, 0.16) 0, transparent 28%);
+}
+
+.eclipse-ending-frame {
+  position: relative;
+  width: min(720px, 94vw);
+  padding: 36px 32px 34px;
+  text-align: center;
+  background: linear-gradient(
+    180deg,
+    rgba(13, 14, 20, 0.92) 0%,
+    rgba(8, 9, 13, 0.96) 100%
+  );
+  border: 1px solid rgba(206, 162, 100, 0.46);
+  box-shadow:
+    inset 0 0 0 1px rgba(206, 162, 100, 0.14),
+    0 28px 70px rgba(0, 0, 0, 0.94);
+  border-radius: 3px;
+}
+
+.eclipse-ending-emblem {
+  width: min(280px, 72vw);
+  margin: 0 auto 4px;
+}
+
+.eclipse-ending-emblem svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.eclipse-ending-title {
+  margin: 0;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(2.5rem, 6.2vw, 4.1rem);
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: #f4ebd8;
+  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.96);
+}
+
+.eclipse-ending-demo-tag {
+  margin-top: 6px;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.9rem;
+  font-weight: 700;
+  letter-spacing: 0.34em;
+  color: #d7a560;
+}
+
+.eclipse-ending-divider {
+  width: min(300px, 68%);
+  height: 1px;
+  margin: 22px auto 22px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(216, 162, 94, 0.72) 50%,
+    transparent 100%
+  );
+}
+
+.eclipse-ending-narr {
+  margin: 0 auto 10px;
+  max-width: 560px;
+  font-size: clamp(0.94rem, 1.55vw, 1.08rem);
+  line-height: 1.65;
+  color: #cfc6b5;
+  letter-spacing: 0.02em;
+}
+
+.eclipse-ending-journey {
+  margin: 18px auto 20px;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(0.95rem, 1.65vw, 1.16rem);
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: #e4c698;
+}
+
+.eclipse-ending-thankyou {
+  margin: 12px auto 28px;
+  padding: 12px 18px;
+  display: inline-block;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(1.55rem, 3.2vw, 2.35rem);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: #fff2d8;
+  border-top: 1px solid rgba(224, 174, 102, 0.55);
+  border-bottom: 1px solid rgba(224, 174, 102, 0.55);
+  text-shadow: 0 0 26px rgba(224, 152, 64, 0.38);
+}
+
+.eclipse-ending-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.eclipse-ending-actions .eclipse-modal-btn {
+  width: auto;
+  min-width: 196px;
+  padding: 12px 22px;
+}
+
 @media (max-width: 720px) {
   .eclipse-hud-top-left {
     top: 10px;
@@ -680,5 +1170,15 @@ body,
   }
   .eclipse-boss-bar {
     bottom: 18px;
+  }
+  .eclipse-pantheon-overlay {
+    bottom: 10vh;
+    padding: 14px 16px;
+  }
+  .eclipse-ending-frame {
+    padding: 26px 18px;
+  }
+  .eclipse-ending-actions .eclipse-modal-btn {
+    width: 100%;
   }
 }

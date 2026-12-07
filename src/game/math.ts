@@ -258,3 +258,145 @@ export function computeCameraPosition(
 
   return { x: camX, y: camY, z: camZ };
 }
+
+/**
+ * Computes the character facing yaw corresponding to the camera's forward look direction on XZ.
+ * Character forward vector in world space is (sin(yaw), cos(yaw));
+ * Camera forward vector in world space is (-sin(camYaw), -cos(camYaw)).
+ */
+export function computeCameraAimYaw(cameraYaw: number): number {
+  return normalizeAngle(Math.atan2(-Math.sin(cameraYaw), -Math.cos(cameraYaw)));
+}
+
+export function pointHitsObstacle(
+  x: number,
+  z: number,
+  actorRadius: number,
+  obstacles: readonly WorldObstacle[],
+  worldRadius = GAME_CONFIG.worldRadius,
+): boolean {
+  const maxR = Math.max(1, worldRadius - actorRadius);
+  if (x * x + z * z > maxR * maxR) return true;
+
+  for (let i = 0; i < obstacles.length; i++) {
+    const obs = obstacles[i];
+    if (obs.kind === 'circle') {
+      const dx = x - obs.x;
+      const dz = z - obs.z;
+      const minDist = actorRadius + obs.radius;
+      if (dx * dx + dz * dz < minDist * minDist) return true;
+    } else {
+      const cx = clampNumber(x, obs.x - obs.halfWidth, obs.x + obs.halfWidth);
+      const cz = clampNumber(z, obs.z - obs.halfDepth, obs.z + obs.halfDepth);
+      const dx = x - cx;
+      const dz = z - cz;
+      if (dx * dx + dz * dz < actorRadius * actorRadius) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Steers a 2D circle smoothly around obstacles toward (targetX, targetZ) without teleporting
+ * or walking straight through solid geometry.
+ */
+export function steerAroundObstacles(
+  fromX: number,
+  fromZ: number,
+  targetX: number,
+  targetZ: number,
+  stepDist: number,
+  actorRadius: number,
+  obstacles: readonly WorldObstacle[],
+  worldRadius = GAME_CONFIG.worldRadius,
+  preferredSign: 1 | -1 = 1,
+): { x: number; z: number; dirX: number; dirZ: number; moved: number; chosenSign: 1 | -1 } {
+  const dx = targetX - fromX;
+  const dz = targetZ - fromZ;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-5 || stepDist <= 1e-6) {
+    return {
+      x: fromX,
+      z: fromZ,
+      dirX: dist > 1e-5 ? dx / dist : 0,
+      dirZ: dist > 1e-5 ? dz / dist : 1,
+      moved: 0,
+      chosenSign: preferredSign,
+    };
+  }
+
+  const baseAngle = Math.atan2(dx, dz);
+  const s = preferredSign;
+  const candidateOffsets = [
+    0,
+    0.35 * s,
+    -0.35 * s,
+    0.72 * s,
+    -0.72 * s,
+    1.15 * s,
+    -1.15 * s,
+    1.55 * s,
+    -1.55 * s,
+    2.05 * s,
+    -2.05 * s,
+  ];
+  const probeDist = Math.min(dist, Math.max(stepDist * 2.5, 0.85));
+
+  let bestScore = -Infinity;
+  let bestPos = { x: fromX, z: fromZ };
+  let bestDirX = dx / dist;
+  let bestDirZ = dz / dist;
+  let bestSign: 1 | -1 = preferredSign;
+
+  for (let i = 0; i < candidateOffsets.length; i++) {
+    const off = candidateOffsets[i];
+    const ang = baseAngle + off;
+    const candDirX = Math.sin(ang);
+    const candDirZ = Math.cos(ang);
+
+    const lookX = fromX + candDirX * probeDist;
+    const lookZ = fromZ + candDirZ * probeDist;
+    const lookBlocked = pointHitsObstacle(lookX, lookZ, actorRadius * 0.96, obstacles, worldRadius);
+
+    const rawStepX = fromX + candDirX * stepDist;
+    const rawStepZ = fromZ + candDirZ * stepDist;
+    const resolved = resolveCircleObstacles(
+      rawStepX,
+      rawStepZ,
+      actorRadius,
+      obstacles,
+      worldRadius,
+    );
+    const actualMove = Math.hypot(resolved.x - fromX, resolved.z - fromZ);
+    const progress =
+      (dist - Math.hypot(targetX - resolved.x, targetZ - resolved.z)) / Math.max(1e-4, stepDist);
+    const deflection = Math.hypot(resolved.x - rawStepX, resolved.z - rawStepZ);
+
+    const score =
+      (lookBlocked ? -1.4 : 0.8) +
+      progress * 1.4 +
+      (actualMove / Math.max(1e-4, stepDist)) * 0.65 -
+      deflection * 2.0 -
+      Math.abs(off) * 0.14;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestPos = resolved;
+      bestDirX = candDirX;
+      bestDirZ = candDirZ;
+      if (Math.abs(off) > 0.05) {
+        bestSign = off > 0 ? 1 : -1;
+      }
+    }
+  }
+
+  return {
+    x: bestPos.x,
+    z: bestPos.z,
+    dirX: bestDirX,
+    dirZ: bestDirZ,
+    moved: Math.hypot(bestPos.x - fromX, bestPos.z - fromZ),
+    chosenSign: bestSign,
+  };
+}
+

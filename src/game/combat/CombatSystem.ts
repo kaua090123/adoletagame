@@ -1,5 +1,6 @@
 import { GAME_CONFIG } from '../config';
 import { clampNumber, normalizeAngle } from '../math';
+import { getWeaponSpec, type WeaponId } from './Weapons';
 
 export type PlayerActionState =
   | 'idle'
@@ -14,6 +15,7 @@ export type PlayerActionState =
   | 'attack_light_2'
   | 'attack_light_3'
   | 'attack_heavy'
+  | 'attack_special'
   | 'dodging'
   | 'recovering'
   | 'hurt'
@@ -52,6 +54,10 @@ export interface PlayerCombatSnapshot {
   isBlocking: boolean;
   hasHitThisSwing: boolean;
   swordInHand: boolean;
+  equippedWeaponId: WeaponId;
+  specialCooldown: number;
+  specialMaxCooldown: number;
+  specialShockwaveProgress: number;
 }
 
 export function isAttackState(state: PlayerActionState): boolean {
@@ -59,18 +65,20 @@ export function isAttackState(state: PlayerActionState): boolean {
     state === 'attack_light_1' ||
     state === 'attack_light_2' ||
     state === 'attack_light_3' ||
-    state === 'attack_heavy'
+    state === 'attack_heavy' ||
+    state === 'attack_special'
   );
 }
 
 const SWING_DURATIONS: Record<
-  'attack_light_1' | 'attack_light_2' | 'attack_light_3' | 'attack_heavy',
+  'attack_light_1' | 'attack_light_2' | 'attack_light_3' | 'attack_heavy' | 'attack_special',
   number
 > = {
   attack_light_1: 0.38,
   attack_light_2: 0.36,
   attack_light_3: 0.48,
   attack_heavy: 0.64,
+  attack_special: 0.86,
 };
 
 export class PlayerCombatState {
@@ -79,9 +87,11 @@ export class PlayerCombatState {
   jumpState: JumpState = 'grounded';
   hp = GAME_CONFIG.player.maxHp;
   maxHp = GAME_CONFIG.player.maxHp;
+  maxHpBonus = 0;
   stamina = GAME_CONFIG.player.maxStamina;
   maxStamina = GAME_CONFIG.player.maxStamina;
   verticalVelocity = 0;
+  equippedWeaponId: WeaponId = 'exiled_greatsword';
 
   private stateTimer = 0;
   private jumpTimer = 0;
@@ -95,8 +105,13 @@ export class PlayerCombatState {
   private snareTimer = 0;
   private blockImpactTimer = 0;
   private blockImpactDuration = 0.22;
+  private specialCooldownTimer = 0;
+  private specialShockwaveTriggered = false;
+  private weaponUpgradeLevel = 0;
+  private armorTier = 0;
+  private vigorBuffTimer = 0;
   private hasHitThisSwing = false;
-  private queuedAttackAfterDraw: 'light' | 'heavy' | null = null;
+  private queuedAttackAfterDraw: 'light' | 'heavy' | 'special' | null = null;
   private queuedComboType: 'light' | 'heavy' | null = null;
   targetAimYaw: number | null = null;
 
@@ -148,13 +163,57 @@ export class PlayerCombatState {
     if (this.actionState === 'attack_light_2') return 2;
     if (this.actionState === 'attack_light_3') return 3;
     if (this.actionState === 'attack_heavy') return 4;
+    if (this.actionState === 'attack_special') return 5;
     return 0;
+  }
+
+  setEquippedWeapon(weaponId: WeaponId): void {
+    this.equippedWeaponId = weaponId;
+  }
+
+  setEquipmentModifiers(weaponUpgradeLevel: number, armorTier: number): void {
+    this.weaponUpgradeLevel = Math.max(0, Math.min(5, Math.floor(weaponUpgradeLevel)));
+    this.armorTier = Math.max(0, Math.min(3, Math.floor(armorTier)));
+  }
+
+  setMaxHpBonus(bonus: number): void {
+    const clean = Math.max(0, Math.floor(bonus));
+    const delta = clean - this.maxHpBonus;
+    this.maxHpBonus = clean;
+    this.maxHp = GAME_CONFIG.player.maxHp + clean;
+    if (delta > 0 && this.actionState !== 'dead') {
+      this.hp = clampNumber(this.hp + delta, 0, this.maxHp);
+    } else {
+      this.hp = clampNumber(this.hp, 0, this.maxHp);
+    }
+  }
+
+  heal(amount: number): void {
+    if (this.actionState === 'dead' || amount <= 0) return;
+    this.hp = clampNumber(this.hp + amount, 0, this.maxHp);
+  }
+
+  useHealFlask(healAmount = 45, withElixir = false): boolean {
+    if (this.actionState === 'dead') return false;
+    if (this.hp >= this.maxHp && !withElixir) return false;
+    this.hp = clampNumber(this.hp + healAmount, 0, this.maxHp);
+    this.stamina = clampNumber(this.stamina + 24, 0, this.maxStamina);
+    if (withElixir) {
+      this.vigorBuffTimer = 25;
+    }
+    return true;
+  }
+
+  restoreFull(): void {
+    this.hp = this.maxHp;
+    this.stamina = this.maxStamina;
   }
 
   reset(): void {
     this.actionState = 'idle';
     this.weaponStance = 'sheathed';
     this.jumpState = 'grounded';
+    this.maxHp = GAME_CONFIG.player.maxHp + this.maxHpBonus;
     this.hp = this.maxHp;
     this.stamina = this.maxStamina;
     this.verticalVelocity = 0;
@@ -164,6 +223,9 @@ export class PlayerCombatState {
     this.combatStanceTimer = 0;
     this.snareTimer = 0;
     this.blockImpactTimer = 0;
+    this.specialCooldownTimer = 0;
+    this.specialShockwaveTriggered = false;
+    this.vigorBuffTimer = 0;
     this.hasHitThisSwing = false;
     this.queuedAttackAfterDraw = null;
     this.queuedComboType = null;
@@ -347,14 +409,18 @@ export class PlayerCombatState {
       this.targetAimYaw = normalizeAngle(aimYaw);
     }
 
+    const spec = getWeaponSpec(this.equippedWeaponId);
+
     // Queue next combo step when mid-swing during combo window
     if (isAttackState(this.actionState)) {
       const progress = this.stateTimer / this.attackDuration;
-      if (progress >= 0.36 && this.actionState !== 'attack_heavy' && this.actionState !== 'attack_light_3') {
-        const nextCost =
-          type === 'light'
-            ? GAME_CONFIG.player.lightAttackCost
-            : GAME_CONFIG.player.heavyAttackCost;
+      if (
+        progress >= 0.36 &&
+        this.actionState !== 'attack_heavy' &&
+        this.actionState !== 'attack_light_3' &&
+        this.actionState !== 'attack_special'
+      ) {
+        const nextCost = type === 'light' ? spec.lightCost : spec.heavyCost;
         if (this.stamina >= nextCost) {
           this.queuedComboType = type;
           return { started: true, drewSword: false };
@@ -368,10 +434,7 @@ export class PlayerCombatState {
       return { started: false, drewSword: false };
     }
 
-    const cost =
-      type === 'light'
-        ? GAME_CONFIG.player.lightAttackCost
-        : GAME_CONFIG.player.heavyAttackCost;
+    const cost = type === 'light' ? spec.lightCost : spec.heavyCost;
     if (this.stamina < cost) {
       return { started: false, drewSword: false };
     }
@@ -408,21 +471,73 @@ export class PlayerCombatState {
     return { started: this.beginSwing(swingState, cost), drewSword: false };
   }
 
+  tryStartSpecialSkill(aimYaw?: number): { started: boolean; drewSword: boolean } {
+    const spec = getWeaponSpec(this.equippedWeaponId);
+    if (!spec.hasSpecialSkill) {
+      return { started: false, drewSword: false };
+    }
+    if (
+      this.jumpState !== 'grounded' ||
+      this.actionState === 'dead' ||
+      this.actionState === 'dodging' ||
+      this.actionState === 'hurt' ||
+      isAttackState(this.actionState) ||
+      this.actionState === 'drawing' ||
+      this.specialCooldownTimer > 0 ||
+      this.stamina < spec.specialSkillCost
+    ) {
+      return { started: false, drewSword: false };
+    }
+
+    if (aimYaw !== undefined) {
+      this.targetAimYaw = normalizeAngle(aimYaw);
+    }
+
+    if (
+      this.weaponStance === 'sheathed' ||
+      (this.weaponStance === 'sheathing' && this.stateTimer >= GAME_CONFIG.player.sheatheDuration * 0.6)
+    ) {
+      this.weaponStance = 'drawing';
+      this.actionState = 'drawing';
+      this.stateTimer = 0;
+      this.queuedAttackAfterDraw = 'special';
+      this.queuedComboType = null;
+      return { started: true, drewSword: true };
+    }
+
+    this.weaponStance = 'combat_ready';
+    return { started: this.beginSwing('attack_special', spec.specialSkillCost), drewSword: false };
+  }
+
   private beginSwing(
-    swingState: 'attack_light_1' | 'attack_light_2' | 'attack_light_3' | 'attack_heavy',
+    swingState: 'attack_light_1' | 'attack_light_2' | 'attack_light_3' | 'attack_heavy' | 'attack_special',
     cost: number,
   ): boolean {
     if (this.stamina < cost) return false;
+    const spec = getWeaponSpec(this.equippedWeaponId);
     this.stamina = clampNumber(this.stamina - cost, 0, this.maxStamina);
     this.staminaRegenDelayTimer = GAME_CONFIG.player.staminaRegenDelay;
     this.combatStanceTimer = GAME_CONFIG.player.weaponSheathDelay;
     this.weaponStance = 'combat_ready';
     this.actionState = swingState;
-    this.attackDuration = SWING_DURATIONS[swingState];
+    this.attackDuration =
+      swingState === 'attack_special'
+        ? SWING_DURATIONS.attack_special
+        : SWING_DURATIONS[swingState] * spec.speedScale;
+    if (swingState === 'attack_special') {
+      this.specialCooldownTimer = spec.specialSkillCooldown;
+      this.specialShockwaveTriggered = false;
+    }
     this.stateTimer = 0;
     this.hasHitThisSwing = false;
     this.queuedComboType = null;
     return true;
+  }
+
+  private getDamageScale(): number {
+    const upgradeMult = 1 + this.weaponUpgradeLevel * 0.12;
+    const elixirMult = this.vigorBuffTimer > 0 ? 1.15 : 1.0;
+    return upgradeMult * elixirMult;
   }
 
   private getSwingWindowSpec(): {
@@ -432,42 +547,78 @@ export class PlayerCombatState {
     range: number;
     damage: number;
   } | null {
+    const spec = getWeaponSpec(this.equippedWeaponId);
+    const dmgScale = this.getDamageScale();
     switch (this.actionState) {
       case 'attack_light_1':
         return {
           minP: 0.28,
           maxP: 0.72,
           minDot: 0.34,
-          range: GAME_CONFIG.player.lightAttackRange,
-          damage: GAME_CONFIG.player.lightAttackDamage,
+          range: spec.lightRange,
+          damage: Math.round(spec.lightDamage * dmgScale),
         };
       case 'attack_light_2':
         return {
           minP: 0.24,
           maxP: 0.74,
           minDot: 0.25,
-          range: GAME_CONFIG.player.lightAttackRange,
-          damage: GAME_CONFIG.player.lightAttackDamage,
+          range: spec.lightRange,
+          damage: Math.round(spec.lightDamage * dmgScale),
         };
       case 'attack_light_3':
         return {
           minP: 0.26,
           maxP: 0.76,
           minDot: 0.16,
-          range: GAME_CONFIG.player.lightAttackRange + 0.35,
-          damage: GAME_CONFIG.player.comboFinisherDamage,
+          range: spec.lightRange + 0.35,
+          damage: Math.round(spec.comboFinisherDamage * dmgScale),
         };
       case 'attack_heavy':
         return {
           minP: 0.42,
           maxP: 0.78,
           minDot: 0.42,
-          range: GAME_CONFIG.player.heavyAttackRange,
-          damage: GAME_CONFIG.player.heavyAttackDamage,
+          range: spec.heavyRange,
+          damage: Math.round(spec.heavyDamage * dmgScale),
+        };
+      case 'attack_special':
+        return {
+          minP: 0.45,
+          maxP: 0.86,
+          minDot: -1,
+          range: spec.specialSkillRange,
+          damage: Math.round(spec.specialSkillDamage * dmgScale),
         };
       default:
         return null;
     }
+  }
+
+  consumeSpecialShockwaveOrigin(
+    playerX: number,
+    playerZ: number,
+    playerYaw: number,
+  ): { triggered: boolean; impactX: number; impactZ: number; radius: number; damage: number } {
+    if (this.actionState !== 'attack_special' || this.specialShockwaveTriggered) {
+      return { triggered: false, impactX: playerX, impactZ: playerZ, radius: 0, damage: 0 };
+    }
+    const progress = this.stateTimer / this.attackDuration;
+    if (progress < 0.46) {
+      return { triggered: false, impactX: playerX, impactZ: playerZ, radius: 0, damage: 0 };
+    }
+    this.specialShockwaveTriggered = true;
+    const spec = getWeaponSpec(this.equippedWeaponId);
+    const impactDist = 2.0;
+    const impactX = playerX + Math.sin(playerYaw) * impactDist;
+    const impactZ = playerZ + Math.cos(playerYaw) * impactDist;
+    return {
+      triggered: true,
+      impactX,
+      impactZ,
+      radius: spec.specialSkillRange,
+      damage: Math.round(spec.specialSkillDamage * this.getDamageScale()),
+    };
   }
 
   getActiveSwingWindow(): {
@@ -643,7 +794,9 @@ export class PlayerCombatState {
     if (this.actionState === 'dead' || this.isInvulnerable) {
       return { applied: false, killed: false };
     }
-    this.hp = clampNumber(this.hp - amount, 0, this.maxHp);
+    const mitigation = Math.min(0.24, this.armorTier * 0.08);
+    const mitigated = Math.max(1, Math.round(amount * (1 - mitigation)));
+    this.hp = clampNumber(this.hp - mitigated, 0, this.maxHp);
     if (this.hp <= 0) {
       this.actionState = 'dead';
       this.stateTimer = 0;
@@ -701,6 +854,12 @@ export class PlayerCombatState {
     }
 
     this.stateTimer += dt;
+    if (this.vigorBuffTimer > 0) {
+      this.vigorBuffTimer = Math.max(0, this.vigorBuffTimer - dt);
+    }
+    if (this.specialCooldownTimer > 0) {
+      this.specialCooldownTimer = Math.max(0, this.specialCooldownTimer - dt);
+    }
     if (this.snareTimer > 0) {
       this.snareTimer = Math.max(0, this.snareTimer - dt);
     }
@@ -762,11 +921,19 @@ export class PlayerCombatState {
         this.combatStanceTimer = GAME_CONFIG.player.weaponSheathDelay;
         const type = this.queuedAttackAfterDraw ?? 'light';
         this.queuedAttackAfterDraw = null;
+        const spec = getWeaponSpec(this.equippedWeaponId);
         const cost =
-          type === 'light'
-            ? GAME_CONFIG.player.lightAttackCost
-            : GAME_CONFIG.player.heavyAttackCost;
-        const swing = type === 'light' ? 'attack_light_1' : 'attack_heavy';
+          type === 'special'
+            ? spec.specialSkillCost
+            : type === 'light'
+              ? spec.lightCost
+              : spec.heavyCost;
+        const swing =
+          type === 'special'
+            ? 'attack_special'
+            : type === 'light'
+              ? 'attack_light_1'
+              : 'attack_heavy';
         if (!this.beginSwing(swing, cost)) {
           this.actionState = hasMoveInput ? 'moving' : 'idle';
           this.stateTimer = 0;
@@ -804,10 +971,8 @@ export class PlayerCombatState {
       if (this.queuedComboType && this.stateTimer >= this.attackDuration * 0.84) {
         const queued = this.queuedComboType;
         this.queuedComboType = null;
-        const cost =
-          queued === 'light'
-            ? GAME_CONFIG.player.lightAttackCost
-            : GAME_CONFIG.player.heavyAttackCost;
+        const spec = getWeaponSpec(this.equippedWeaponId);
+        const cost = queued === 'light' ? spec.lightCost : spec.heavyCost;
         let nextSwing:
           | 'attack_light_1'
           | 'attack_light_2'
@@ -838,10 +1003,8 @@ export class PlayerCombatState {
         if (this.queuedComboType) {
           const queued = this.queuedComboType;
           this.queuedComboType = null;
-          const cost =
-            queued === 'light'
-              ? GAME_CONFIG.player.lightAttackCost
-              : GAME_CONFIG.player.heavyAttackCost;
+          const spec = getWeaponSpec(this.equippedWeaponId);
+          const cost = queued === 'light' ? spec.lightCost : spec.heavyCost;
           const swing = queued === 'light' ? 'attack_light_1' : 'attack_heavy';
           if (this.beginSwing(swing, cost)) {
             comboAdvanced = swing;
@@ -970,6 +1133,13 @@ export class PlayerCombatState {
       isBlocking: this.actionState === 'blocking',
       hasHitThisSwing: this.hasHitThisSwing,
       swordInHand: this.swordInHand,
+      equippedWeaponId: this.equippedWeaponId,
+      specialCooldown: this.specialCooldownTimer,
+      specialMaxCooldown: getWeaponSpec(this.equippedWeaponId).specialSkillCooldown,
+      specialShockwaveProgress:
+        this.actionState === 'attack_special' && this.stateTimer / this.attackDuration >= 0.45
+          ? clampNumber((this.stateTimer / this.attackDuration - 0.45) / 0.55, 0, 1)
+          : 0,
     };
   }
 }

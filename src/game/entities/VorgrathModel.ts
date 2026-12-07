@@ -156,6 +156,8 @@ export class VorgrathModel {
   private hitFlashTimer = 0;
   private shockwaveLife = 0;
   private boulderImpactLife = 0;
+  private collapseDebrisTimer = 0;
+  private collapseSlamFired = false;
 
   constructor(textures: ProceduralTextureSet) {
     this.root.name = 'VorgrathBoss';
@@ -1205,23 +1207,28 @@ export class VorgrathModel {
     this.saplingTrunkPivot.add(this.saplingHeadPivot);
 
     const canopyMain = new THREE.Mesh(canopyGeo, saplingLeafMat);
-    canopyMain.position.set(0, 0.28, 0);
-    canopyMain.scale.set(1.4, 0.92, 1.35);
+    canopyMain.position.set(0, 0.34, 0);
+    canopyMain.scale.set(1.95, 1.25, 1.88);
     canopyMain.castShadow = true;
 
     const canopySide = new THREE.Mesh(canopyGeo, mossMat);
-    canopySide.position.set(-0.24, 0.15, 0.14);
-    canopySide.scale.set(0.95, 0.72, 0.9);
+    canopySide.position.set(-0.34, 0.2, 0.2);
+    canopySide.scale.set(1.38, 0.96, 1.32);
     canopySide.castShadow = true;
 
-    const twig1 = new THREE.Mesh(twigGeo, rootWoodMat);
-    twig1.position.set(0.14, 0.04, 0.06);
-    twig1.rotation.z = -0.58;
-    const twig2 = new THREE.Mesh(twigGeo, rootWoodMat);
-    twig2.position.set(-0.15, 0.08, -0.04);
-    twig2.rotation.z = 0.52;
+    const canopyCrown = new THREE.Mesh(canopyGeo, mossMat);
+    canopyCrown.position.set(0.28, 0.44, -0.18);
+    canopyCrown.scale.set(1.18, 0.88, 1.15);
+    canopyCrown.castShadow = true;
 
-    this.saplingHeadPivot.add(canopyMain, canopySide, twig1, twig2);
+    const twig1 = new THREE.Mesh(twigGeo, rootWoodMat);
+    twig1.position.set(0.18, 0.04, 0.08);
+    twig1.rotation.z = -0.62;
+    const twig2 = new THREE.Mesh(twigGeo, rootWoodMat);
+    twig2.position.set(-0.2, 0.08, -0.06);
+    twig2.rotation.z = 0.56;
+
+    this.saplingHeadPivot.add(canopyMain, canopySide, canopyCrown, twig1, twig2);
 
     this.saplingBarkShutterL.position.set(0, 1.36, 0.06);
     const shutL = new THREE.Mesh(shutterGeo, this.barkMat);
@@ -1280,13 +1287,16 @@ export class VorgrathModel {
       if (child !== this.saplingAnchor) child.visible = bodyVisible;
     });
 
-    // Align pre-cutscene ground sapling flush at y=0 (pelvis 2.62? No: pelvisPivot.y is 0, torsoPivot.y is 3.05 => -9.2 + 0 + 3.05 + 6.15 = 0)
+    // Pre-trigger: disguised colossal ancient tree (~3.8x scaled = ~9.2m tall with full canopy & ground roots)
+    // Smoothly morphs & fuses into Vorgrath's left shoulder tether without any abrupt pop-swap!
     const anchorTargetY = lerpNumber(6.15, 2.58, smoothstep(0.0, 1.0, emergence));
     const anchorTargetX = lerpNumber(-0.05, -1.16, smoothstep(0.2, 1.0, emergence));
     const anchorTargetZ = lerpNumber(0.06, -0.46, smoothstep(0.2, 1.0, emergence));
+    const disguiseScale = lerpNumber(3.75, 1.0, smoothstep(0.06, 0.88, emergence));
     this.saplingAnchor.position.set(anchorTargetX, anchorTargetY, anchorTargetZ);
     this.saplingAnchor.rotation.z = lerpNumber(0, 0.36, smoothstep(0.25, 1.0, emergence));
     this.saplingAnchor.rotation.x = lerpNumber(0, -0.18, smoothstep(0.25, 1.0, emergence));
+    this.saplingTrunkPivot.scale.setScalar(disguiseScale);
     this.saplingTetherMesh.visible = true;
   }
 
@@ -1416,22 +1426,26 @@ export class VorgrathModel {
     const tremble =
       frame.stage === 'sapling_awakens' || frame.stage === 'ground_rupture'
         ? Math.sin(elapsedTime * 38) * 0.04
-        : 0;
+        : frame.stage === 'forest_trees_bow'
+          ? Math.sin(elapsedTime * 16) * 0.015
+          : 0;
+    const idleSway = frame.stage === 'idle' ? Math.sin(elapsedTime * 1.15) * 0.024 : 0;
     this.saplingTrunkPivot.position.x = tremble;
     this.saplingTrunkPivot.position.y =
       frame.stage === 'sapling_awakens' ? frame.saplingLunge * 0.26 : 0;
     this.saplingTrunkPivot.position.z =
       frame.stage === 'sapling_awakens' ? frame.saplingLunge * 0.38 : 0;
     this.saplingTrunkPivot.rotation.x =
-      frame.stage === 'sapling_awakens' ? frame.saplingLunge * 0.28 : 0;
+      frame.stage === 'sapling_awakens' ? frame.saplingLunge * 0.28 : idleSway * 0.5;
     this.saplingTrunkPivot.rotation.z =
       frame.stage === 'sapling_awakens'
         ? Math.sin(elapsedTime * 7) * 0.11 * frame.saplingAwakenProgress
-        : 0;
-    this.saplingHeadPivot.rotation.x = frame.saplingLunge * 0.22;
+        : idleSway;
+    this.saplingHeadPivot.rotation.x = frame.saplingLunge * 0.22 + idleSway;
 
     for (let i = 0; i < this.saplingSurfaceRoots.length; i++) {
-      this.saplingSurfaceRoots[i].rotation.x = 0.35 - frame.saplingLunge * 0.28;
+      this.saplingSurfaceRoots[i].rotation.x =
+        0.35 - frame.saplingLunge * 0.28 + (frame.stage === 'sapling_awakens' ? Math.sin(elapsedTime * 8 + i) * 0.12 : 0);
     }
 
     // 2. Soil plates heave & tilt (Cena 3 & 4)
@@ -1581,12 +1595,19 @@ export class VorgrathModel {
     this.barkMat.emissive.setHex(this.hitFlashTimer > 0 ? 0xd94826 : 0x000000);
     this.barkMat.emissiveIntensity = this.hitFlashTimer > 0 ? 0.65 : 0;
 
-    const phaseScale = ai.phase === 1 ? 0.45 : ai.phase === 2 ? 0.85 : 1.3;
+    const phaseScale =
+      ai.state === 'defeated'
+        ? Math.max(0, 1 - ai.stateTimer / 1.75) * 0.45
+        : ai.phase === 1
+          ? 0.45
+          : ai.phase === 2
+            ? 0.85
+            : 1.3;
     this.updateWrithingRoots(elapsedTime, phaseScale);
 
     if (ai.state === 'defeated') {
       this.hideAllWorldHazards();
-      this.stateCollapsePose(simDt, ai.stateTimer);
+      this.stateCollapsePose(simDt, ai.stateTimer, elapsedTime);
       return;
     }
 
@@ -2026,30 +2047,77 @@ export class VorgrathModel {
     }
   }
 
-  private stateCollapsePose(simDt: number, stateTimer: number): void {
-    // Grounded heavy collapse: knees buckle & torso/arms pitch onto the clearing floor (never sink underground!)
-    const t = clampNumber(stateTimer / 1.85, 0, 1);
-    const kneeBuckle = smoothstep(0.0, 0.45, t);
-    const bodyFall = smoothstep(0.28, 0.92, t);
-    const ease = clampNumber(simDt * 5.2, 0, 1);
+  private stateCollapsePose(simDt: number, stateTimer: number, elapsedTime = 0): void {
+    // Phase 1 defeat: balance stagger -> desperate root/arm brace -> crack glow & debris -> heavy grounded collapse
+    const t = clampNumber(stateTimer / 1.95, 0, 1);
+    const staggerP = smoothstep(0.0, 0.36, t);
+    const kneeBuckle = smoothstep(0.24, 0.72, t);
+    const bodyFall = smoothstep(0.38, 0.94, t);
+    const ease = clampNumber(simDt * 5.6, 0, 1);
 
     this.root.visible = true;
-    // Keep giantBodyPivot cleanly resting on surface (-0.68 max) so legs, chest & head remain above ground
+
+    // Periodic stone/bark/root debris bursts while his structure splinters
+    if (t < 0.88) {
+      this.collapseDebrisTimer += simDt;
+      if (this.collapseDebrisTimer >= 0.24) {
+        this.collapseDebrisTimer = 0;
+        this.spawnDebrisBurst(0, 2.2 * (1 - bodyFall * 0.6), 0.35, 10, 4.4);
+      }
+    }
+
+    // Ground slam particle shockwave when torso crashes into clearing floor
+    if (!this.collapseSlamFired && t >= 0.76) {
+      this.collapseSlamFired = true;
+      this.triggerSlamShockwave(0, 1.35);
+      this.spawnDebrisBurst(0, 0.45, 1.4, 28, 6.2);
+    }
+
+    // Sway & try to brace with heavy arms before collapsing forward cleanly without sinking below floor
+    const staggerSway = (1 - bodyFall) * Math.sin(elapsedTime * 11.5) * 0.14 * staggerP;
+    const braceArm = staggerP * (1 - smoothstep(0.45, 0.9, t));
+
     this.giantBodyPivot.position.y = lerpNumber(0, -0.68, bodyFall);
     this.pelvisPivot.position.y = lerpNumber(0, -0.62, kneeBuckle);
     this.leftLegPivot.rotation.x = lerpNumber(this.leftLegPivot.rotation.x, -1.18 * kneeBuckle, ease);
     this.rightLegPivot.rotation.x = lerpNumber(this.rightLegPivot.rotation.x, -1.04 * kneeBuckle, ease);
-    this.torsoPivot.rotation.x = lerpNumber(this.torsoPivot.rotation.x, 1.36 * bodyFall, ease);
-    this.torsoPivot.rotation.z = lerpNumber(this.torsoPivot.rotation.z, 0.16 * bodyFall, ease);
+    this.torsoPivot.rotation.x = lerpNumber(
+      this.torsoPivot.rotation.x,
+      staggerP * 0.32 + 1.36 * bodyFall,
+      ease,
+    );
+    this.torsoPivot.rotation.z = lerpNumber(
+      this.torsoPivot.rotation.z,
+      staggerSway + 0.16 * bodyFall,
+      ease,
+    );
     this.headPivot.rotation.x = lerpNumber(this.headPivot.rotation.x, 0.38 * bodyFall, ease);
-    this.leftShoulderPivot.rotation.x = lerpNumber(this.leftShoulderPivot.rotation.x, -1.15 * bodyFall, ease);
-    this.rightShoulderPivot.rotation.x = lerpNumber(this.rightShoulderPivot.rotation.x, -1.32 * bodyFall, ease);
-    this.leftShoulderPivot.rotation.z = lerpNumber(this.leftShoulderPivot.rotation.z, -0.48 * bodyFall, ease);
-    this.rightShoulderPivot.rotation.z = lerpNumber(this.rightShoulderPivot.rotation.z, 0.42 * bodyFall, ease);
-    this.jawPivot.rotation.x = lerpNumber(this.jawPivot.rotation.x, 0.22 * bodyFall, ease);
+    this.leftShoulderPivot.rotation.x = lerpNumber(
+      this.leftShoulderPivot.rotation.x,
+      -0.65 * braceArm - 1.15 * bodyFall,
+      ease,
+    );
+    this.rightShoulderPivot.rotation.x = lerpNumber(
+      this.rightShoulderPivot.rotation.x,
+      -0.58 * braceArm - 1.32 * bodyFall,
+      ease,
+    );
+    this.leftShoulderPivot.rotation.z = lerpNumber(
+      this.leftShoulderPivot.rotation.z,
+      -0.55 * braceArm - 0.48 * bodyFall,
+      ease,
+    );
+    this.rightShoulderPivot.rotation.z = lerpNumber(
+      this.rightShoulderPivot.rotation.z,
+      0.55 * braceArm + 0.42 * bodyFall,
+      ease,
+    );
+    this.jawPivot.rotation.x = lerpNumber(this.jawPivot.rotation.x, 0.28 * braceArm + 0.22 * bodyFall, ease);
 
     this.eyeMat.emissiveIntensity = lerpNumber(2.45, 0, t);
-    this.fissureMat.emissiveIntensity = lerpNumber(1.2, 0.04, t);
+    // Cracks flare subtly during fracture before settling to ember glow
+    const fractureFlare = Math.sin(t * Math.PI) * 1.15;
+    this.fissureMat.emissiveIntensity = lerpNumber(1.2, 0.12, t) + fractureFlare;
   }
 
   applyPostVictoryCrackGlow(crackGlow: number): void {
@@ -2217,6 +2285,8 @@ export class VorgrathModel {
   resetEncounter(): void {
     this.hitFlashTimer = 0;
     this.shockwaveLife = 0;
+    this.collapseDebrisTimer = 0;
+    this.collapseSlamFired = false;
     this.shockwaveRing.visible = false;
     this.hideAllWorldHazards();
     this.root.visible = true;

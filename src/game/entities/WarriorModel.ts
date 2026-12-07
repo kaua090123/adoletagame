@@ -141,12 +141,21 @@ export class WarriorModel {
   private readonly cloakLowerPivot = new THREE.Group();
 
   private readonly backScabbardGroup = new THREE.Group();
+  private readonly backScabbardMesh: THREE.Mesh;
   readonly backSwordHiltGroup = new THREE.Group();
   readonly handSwordGroup = new THREE.Group();
+  readonly backHammerGroup = new THREE.Group();
+  readonly handHammerGroup = new THREE.Group();
   readonly shieldGroup = new THREE.Group();
   readonly worldEffectsGroup = new THREE.Group();
   readonly handPebbleMesh: THREE.Mesh;
   readonly worldPebbleMesh: THREE.Mesh;
+  private readonly teluricGroup = new THREE.Group();
+  private readonly teluricRingMesh: THREE.Mesh;
+  private readonly teluricRingMat: THREE.MeshBasicMaterial;
+  private readonly teluricSpikes: THREE.Mesh[] = [];
+  private teluricTimer = 0;
+  private readonly teluricDuration = 0.92;
   private readonly bladeTrailMesh: THREE.Mesh;
   private readonly bladeTrailMat: THREE.MeshBasicMaterial;
   private readonly armorMat: THREE.MeshStandardMaterial;
@@ -487,6 +496,7 @@ export class WarriorModel {
     this.geometries.push(scabbardGeo, hiltGeo, guardGeo, pommelGeo, bladeGeo);
 
     const scabbard = new THREE.Mesh(scabbardGeo, weatheredLeatherMat);
+    this.backScabbardMesh = scabbard;
     this.backScabbardGroup.add(scabbard);
     this.backScabbardGroup.position.set(0.02, 0.08, -0.19);
     this.backScabbardGroup.rotation.z = -0.52;
@@ -514,6 +524,103 @@ export class WarriorModel {
     this.handSwordGroup.position.set(0, -0.05, 0.045);
     this.handSwordGroup.visible = false;
     this.rightWristPivot.add(this.handSwordGroup);
+
+    // 7a-bis. Martelo do Deus Enraizado (Stone + Living Root Relic Weapon: Hand & Back)
+    const hammerStoneMat = new THREE.MeshStandardMaterial({
+      color: 0x4c4d49,
+      map: textures.stoneAlbedo,
+      bumpMap: textures.stoneBump,
+      bumpScale: 0.045,
+      roughness: 0.88,
+      metalness: 0.14,
+      flatShading: true,
+    });
+    const hammerWoodMat = new THREE.MeshStandardMaterial({
+      color: 0x3b281c,
+      roughness: 0.9,
+      metalness: 0.06,
+      flatShading: true,
+    });
+    const hammerRuneMat = new THREE.MeshStandardMaterial({
+      color: 0xffa64d,
+      emissive: 0xd96b1f,
+      emissiveIntensity: 1.45,
+      roughness: 0.35,
+      metalness: 0.2,
+    });
+    const hammerHaftGeo = new THREE.CylinderGeometry(0.025, 0.032, 1.32, 8);
+    const hammerHeadCoreGeo = new THREE.BoxGeometry(0.36, 0.28, 0.56);
+    const hammerHeadPlateGeo = new THREE.BoxGeometry(0.41, 0.22, 0.12);
+    const hammerRuneBandGeo = new THREE.BoxGeometry(0.38, 0.055, 0.34);
+    const hammerRootCoilGeo = new THREE.CylinderGeometry(0.018, 0.028, 0.52, 6);
+    const hammerCapGeo = new THREE.ConeGeometry(0.11, 0.22, 6);
+    this.materials.push(hammerStoneMat, hammerWoodMat, hammerRuneMat);
+    this.geometries.push(
+      hammerHaftGeo,
+      hammerHeadCoreGeo,
+      hammerHeadPlateGeo,
+      hammerRuneBandGeo,
+      hammerRootCoilGeo,
+      hammerCapGeo,
+    );
+
+    const populateHammerGroup = (target: THREE.Group, isHand: boolean) => {
+      const haft = new THREE.Mesh(hammerHaftGeo, hammerWoodMat);
+      haft.position.y = isHand ? 0.52 : 0.18;
+      haft.castShadow = true;
+
+      const headY = isHand ? 1.12 : 0.78;
+      const headCore = new THREE.Mesh(hammerHeadCoreGeo, hammerStoneMat);
+      headCore.position.y = headY;
+      headCore.castShadow = true;
+
+      const frontStrike = new THREE.Mesh(hammerHeadPlateGeo, hammerStoneMat);
+      frontStrike.position.set(0, headY, 0.28);
+      frontStrike.castShadow = true;
+
+      const rearStrike = new THREE.Mesh(hammerHeadPlateGeo, hammerStoneMat);
+      rearStrike.position.set(0, headY, -0.28);
+      rearStrike.castShadow = true;
+
+      const runeBand = new THREE.Mesh(hammerRuneBandGeo, hammerRuneMat);
+      runeBand.position.y = headY;
+
+      const topSpike = new THREE.Mesh(hammerCapGeo, hammerStoneMat);
+      topSpike.position.y = headY + 0.22;
+
+      const rootLeft = new THREE.Mesh(hammerRootCoilGeo, hammerWoodMat);
+      rootLeft.position.set(-0.08, headY - 0.26, 0.06);
+      rootLeft.rotation.set(0.24, 0, -0.34);
+
+      const rootRight = new THREE.Mesh(hammerRootCoilGeo, hammerWoodMat);
+      rootRight.position.set(0.08, headY - 0.26, -0.06);
+      rootRight.rotation.set(-0.24, 0, 0.34);
+
+      const pommel = new THREE.Mesh(pommelGeo, hammerRuneMat);
+      pommel.position.y = isHand ? -0.16 : -0.5;
+
+      target.add(
+        haft,
+        headCore,
+        frontStrike,
+        rearStrike,
+        runeBand,
+        topSpike,
+        rootLeft,
+        rootRight,
+        pommel,
+      );
+    };
+
+    populateHammerGroup(this.handHammerGroup, true);
+    this.handHammerGroup.position.set(0, -0.05, 0.045);
+    this.handHammerGroup.visible = false;
+    this.rightWristPivot.add(this.handHammerGroup);
+
+    populateHammerGroup(this.backHammerGroup, false);
+    this.backHammerGroup.position.set(0, 0, -0.02);
+    this.backHammerGroup.visible = false;
+    this.backScabbardGroup.add(this.backHammerGroup);
 
     // 7b. Dark-Fantasy Kite Shield mounted on Left Forearm / Wrist Pivot
     const shieldShape = new THREE.Shape();
@@ -587,6 +694,49 @@ export class WarriorModel {
     this.worldPebbleMesh.visible = false;
     this.worldEffectsGroup.add(this.worldPebbleMesh);
 
+    // 9. Pooled Golpe Telúrico shockwave & stone-root eruption spikes
+    const teluricRingGeo = new THREE.RingGeometry(0.4, 1.35, 32);
+    this.teluricRingMat = new THREE.MeshBasicMaterial({
+      color: 0xff9e3d,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const spikeStoneGeo = new THREE.ConeGeometry(0.28, 1.45, 5);
+    const spikeMat = new THREE.MeshStandardMaterial({
+      color: 0x4b4842,
+      emissive: 0x7a3d14,
+      emissiveIntensity: 0.7,
+      roughness: 0.88,
+      flatShading: true,
+    });
+    this.geometries.push(teluricRingGeo, spikeStoneGeo);
+    this.materials.push(this.teluricRingMat, spikeMat);
+
+    this.teluricRingMesh = new THREE.Mesh(teluricRingGeo, this.teluricRingMat);
+    this.teluricRingMesh.rotation.x = -Math.PI * 0.5;
+    this.teluricRingMesh.position.y = 0.08;
+    this.teluricGroup.add(this.teluricRingMesh);
+
+    for (let i = 0; i < 9; i++) {
+      const spike = new THREE.Mesh(spikeStoneGeo, spikeMat);
+      const angle = (i / 9) * Math.PI * 2;
+      const dist = i === 0 ? 0.25 : 1.55 + (i % 2) * 1.15;
+      spike.position.set(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
+      spike.rotation.set(
+        (Math.sin(angle) * 0.26),
+        angle,
+        -(Math.cos(angle) * 0.26),
+      );
+      spike.castShadow = true;
+      this.teluricSpikes.push(spike);
+      this.teluricGroup.add(spike);
+    }
+    this.teluricGroup.visible = false;
+    this.worldEffectsGroup.add(this.teluricGroup);
+
     this.applyPoseToRig();
   }
 
@@ -596,6 +746,13 @@ export class WarriorModel {
 
   triggerShieldFlash(): void {
     this.shieldFlashTimer = 0.18;
+  }
+
+  triggerTeluricImpact(x: number, y: number, z: number, yaw: number): void {
+    this.teluricTimer = this.teluricDuration;
+    this.teluricGroup.position.set(x, y, z);
+    this.teluricGroup.rotation.y = yaw;
+    this.teluricGroup.visible = true;
   }
 
   getRightHandWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
@@ -627,6 +784,8 @@ export class WarriorModel {
     this.bladeTrailMat.opacity = 0;
     this.handPebbleMesh.visible = false;
     this.worldPebbleMesh.visible = false;
+    this.teluricTimer = 0;
+    this.teluricGroup.visible = false;
     Object.assign(this.currentPose, createNeutralPose());
     Object.assign(this.targetPose, createNeutralPose());
     this.applyPoseToRig();
@@ -668,15 +827,40 @@ export class WarriorModel {
     }
     this.prevActionState = state;
 
-    // Sword visibility switches smoothly at exact grip moment on back scabbard
+    // Weapon visibility switches smoothly between Sword and Martelo do Deus Enraizado
     let showInHand = combat.weaponStance === 'combat_ready';
     if (state === 'drawing') {
       showInHand = combat.drawProgress >= 0.48;
     } else if (state === 'sheathing') {
       showInHand = combat.sheatheProgress < 0.6;
     }
-    this.handSwordGroup.visible = showInHand;
-    this.backSwordHiltGroup.visible = !showInHand;
+    const usingHammer = combat.equippedWeaponId === 'martelo_deus_enraizado';
+    this.backScabbardMesh.visible = !usingHammer;
+    this.handSwordGroup.visible = !usingHammer && showInHand;
+    this.backSwordHiltGroup.visible = !usingHammer && !showInHand;
+    this.handHammerGroup.visible = usingHammer && showInHand;
+    this.backHammerGroup.visible = usingHammer && !showInHand;
+
+    // Update Golpe Telúrico pooled stone spikes & shockwave
+    if (this.teluricTimer > 0) {
+      this.teluricTimer = Math.max(0, this.teluricTimer - dt);
+      const p = 1 - this.teluricTimer / this.teluricDuration;
+      const expand = smoothstep(0, 0.55, p);
+      const fade = 1 - smoothstep(0.38, 1.0, p);
+      this.teluricRingMesh.scale.setScalar(0.65 + expand * 3.8);
+      this.teluricRingMat.opacity = fade * 0.72;
+      const spikeRise =
+        p < 0.24 ? smoothstep(0, 0.24, p) : 1 - smoothstep(0.56, 1.0, p);
+      for (let i = 0; i < this.teluricSpikes.length; i++) {
+        const spike = this.teluricSpikes[i];
+        const scaleH = 0.75 + (i % 3) * 0.24;
+        spike.scale.set(1, Math.max(0.05, spikeRise * scaleH), 1);
+        spike.position.y = -0.5 + spikeRise * 0.92;
+      }
+      if (this.teluricTimer <= 0) {
+        this.teluricGroup.visible = false;
+      }
+    }
 
     // Pooled 3D pebble visibility & position (hand vs ground/flight)
     if (idlePose?.active) {
@@ -715,7 +899,7 @@ export class WarriorModel {
     }
 
     // Blade swing trail visual
-    this.updateBladeTrail(state, combat.attackProgress);
+    this.updateBladeTrail(state, combat.attackProgress, usingHammer);
 
     const blendRate = this.computeTargetPose(
       horizontalSpeed,
@@ -784,14 +968,19 @@ export class WarriorModel {
     this.applyPoseToRig();
   }
 
-  private updateBladeTrail(state: PlayerCombatSnapshot['actionState'], p: number): void {
+  private updateBladeTrail(
+    state: PlayerCombatSnapshot['actionState'],
+    p: number,
+    usingHammer = false,
+  ): void {
     const active =
       (state === 'attack_light_1' ||
         state === 'attack_light_2' ||
         state === 'attack_light_3' ||
-        state === 'attack_heavy') &&
+        state === 'attack_heavy' ||
+        state === 'attack_special') &&
       p >= 0.24 &&
-      p <= 0.78;
+      p <= 0.82;
 
     if (!active) {
       this.bladeTrailMesh.visible = false;
@@ -800,29 +989,35 @@ export class WarriorModel {
     }
 
     this.bladeTrailMesh.visible = true;
-    const norm = (p - 0.24) / 0.54;
+    const norm = clampNumber((p - 0.24) / 0.54, 0, 1);
     const fade = Math.sin(norm * Math.PI);
 
-    if (state === 'attack_heavy') {
-      this.bladeTrailMat.color.setHex(0xe86b38);
-      this.bladeTrailMat.opacity = fade * 0.48;
+    if (state === 'attack_special') {
+      this.bladeTrailMat.color.setHex(0xff9b3a);
+      this.bladeTrailMat.opacity = fade * 0.62;
+      this.bladeTrailMesh.position.set(0, 1.38, 0.42);
+      this.bladeTrailMesh.rotation.set(0.1, Math.PI * 0.5, -lerpNumber(-1.05, 1.25, norm));
+      this.bladeTrailMesh.scale.set(1.38, 1.38, 1.0);
+    } else if (state === 'attack_heavy') {
+      this.bladeTrailMat.color.setHex(usingHammer ? 0xff8b3d : 0xe86b38);
+      this.bladeTrailMat.opacity = fade * (usingHammer ? 0.54 : 0.48);
       this.bladeTrailMesh.position.set(0.08, 1.32, 0.35);
       this.bladeTrailMesh.rotation.set(0.15, Math.PI * 0.5, -lerpNumber(-0.8, 1.1, norm));
-      this.bladeTrailMesh.scale.set(1.18, 1.18, 1.0);
+      this.bladeTrailMesh.scale.set(usingHammer ? 1.28 : 1.18, usingHammer ? 1.28 : 1.18, 1.0);
     } else if (state === 'attack_light_3') {
-      this.bladeTrailMat.color.setHex(0xe89448);
+      this.bladeTrailMat.color.setHex(usingHammer ? 0xeaa14d : 0xe89448);
       this.bladeTrailMat.opacity = fade * 0.45;
       this.bladeTrailMesh.position.set(0, 1.08, 0.2);
       this.bladeTrailMesh.rotation.set(Math.PI * 0.48, 0.12, lerpNumber(-1.4, 1.6, norm));
       this.bladeTrailMesh.scale.set(1.22, 1.22, 1.0);
     } else if (state === 'attack_light_2') {
-      this.bladeTrailMat.color.setHex(0xdcb47e);
+      this.bladeTrailMat.color.setHex(usingHammer ? 0xd99c52 : 0xdcb47e);
       this.bladeTrailMat.opacity = fade * 0.38;
       this.bladeTrailMesh.position.set(0, 1.15, 0.28);
       this.bladeTrailMesh.rotation.set(Math.PI * 0.38, -0.45, lerpNumber(1.0, -1.2, norm));
       this.bladeTrailMesh.scale.set(1.02, 1.02, 1.0);
     } else {
-      this.bladeTrailMat.color.setHex(0xdcb47e);
+      this.bladeTrailMat.color.setHex(usingHammer ? 0xd99c52 : 0xdcb47e);
       this.bladeTrailMat.opacity = fade * 0.38;
       this.bladeTrailMesh.position.set(0, 1.18, 0.28);
       this.bladeTrailMesh.rotation.set(Math.PI * 0.38, 0.42, lerpNumber(-1.1, 1.1, norm));
@@ -1186,15 +1381,16 @@ export class WarriorModel {
       return 30;
     }
 
-    // 8. SWORD COMBO 1-3 + HEAVY CLEAVE
+    // 8. SWORD / HAMMER COMBO 1-3 + HEAVY CLEAVE + GOLPE TELÚRICO SPECIAL
     if (
       state === 'attack_light_1' ||
       state === 'attack_light_2' ||
       state === 'attack_light_3' ||
-      state === 'attack_heavy'
+      state === 'attack_heavy' ||
+      state === 'attack_special'
     ) {
       this.applySwordAttackTarget(state, combat.attackProgress);
-      return 34;
+      return state === 'attack_special' ? 38 : 34;
     }
 
     // 9. RECOVERING (smooth weight settle after dodge or attack follow-through)
@@ -1653,11 +1849,60 @@ export class WarriorModel {
   }
 
   private applySwordAttackTarget(
-    state: 'attack_light_1' | 'attack_light_2' | 'attack_light_3' | 'attack_heavy',
+    state:
+      | 'attack_light_1'
+      | 'attack_light_2'
+      | 'attack_light_3'
+      | 'attack_heavy'
+      | 'attack_special',
     p: number,
   ): void {
     const t = this.targetPose;
     t.rigY = -0.06;
+
+    if (state === 'attack_special') {
+      const windup = smoothstep(0, 0.44, p);
+      const smash = smoothstep(0.44, 0.62, p);
+      if (p < 0.44) {
+        // Leap & raise giant Hammer high overhead with both arms
+        t.rigY = Math.sin(windup * Math.PI * 0.72) * 0.34;
+        t.torsoRx = -0.34 * windup;
+        t.chestRx = -0.22 * windup;
+        t.headRx = -0.14 * windup;
+        t.rShoulderRx = lerpNumber(-0.44, -2.78, windup);
+        t.rShoulderRz = -0.14;
+        t.rElbowRx = lerpNumber(-0.68, -0.36, windup);
+        t.lShoulderRx = lerpNumber(-0.34, -2.42, windup);
+        t.lShoulderRz = 0.14;
+        t.lElbowRx = -0.42;
+        t.lHipRx = -0.28 * windup;
+        t.lKneeRx = 0.56 * windup + 0.12;
+        t.rHipRx = -0.18 * windup;
+        t.rKneeRx = 0.46 * windup + 0.12;
+      } else {
+        // Earth-shattering downward slam into kneel
+        t.rigY = lerpNumber(0.24, -0.34, smash);
+        t.torsoRx = lerpNumber(-0.34, 0.56, smash);
+        t.chestRx = lerpNumber(-0.22, 0.34, smash);
+        t.headRx = 0.24 * smash;
+        t.rShoulderRx = lerpNumber(-2.78, 0.92, smash);
+        t.rShoulderRz = -0.12;
+        t.rElbowRx = lerpNumber(-0.36, -0.2, smash);
+        t.rWristRx = -0.45 * smash;
+        t.lShoulderRx = lerpNumber(-2.42, 0.64, smash);
+        t.lElbowRx = -0.48;
+        t.rHipRx = -0.68 * smash;
+        t.rKneeRx = 1.12 * smash + 0.12;
+        t.lHipRx = 0.46 * smash;
+        t.lKneeRx = 0.52 * smash + 0.12;
+      }
+      t.swordRx = Math.PI * 0.48;
+      t.swordRy = 0;
+      t.swordRz = 0;
+      t.cloakUpperRx = p < 0.44 ? 0.42 : 0.72;
+      t.cloakLowerRx = 0.38;
+      return;
+    }
 
     if (state === 'attack_light_1') {
       const windup = smoothstep(0, 0.28, p);
@@ -1807,6 +2052,7 @@ export class WarriorModel {
     this.rightAnklePivot.rotation.set(p.rAnkleRx, 0, 0);
 
     this.handSwordGroup.rotation.set(p.swordRx, p.swordRy, p.swordRz);
+    this.handHammerGroup.rotation.set(p.swordRx, p.swordRy, p.swordRz);
     this.shieldGroup.rotation.set(p.shieldRx, p.shieldRy, p.shieldRz);
 
     this.cloakUpperPivot.rotation.x = p.cloakUpperRx;

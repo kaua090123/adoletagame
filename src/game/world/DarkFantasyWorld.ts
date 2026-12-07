@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { GAME_CONFIG, type WorldObstacle } from '../config';
-import { terrainHeightAt } from '../math';
+import { forgottenPathCenterX, terrainHeightAt } from '../math';
 import type { ProceduralTextureSet } from '../engine/TextureFactory';
+import { CinzavaleCityBuilder } from './CinzavaleCityBuilder';
+import { CinzavaleNpcSystem } from './CinzavaleNpcSystem';
+import { ForgottenPathAndClearing } from './ForgottenPathAndClearing';
 
 interface TorchInstance {
   light: THREE.PointLight;
@@ -44,6 +47,9 @@ export class DarkFantasyWorld {
   readonly group = new THREE.Group();
   readonly obstacles: WorldObstacle[] = [];
   readonly barricadeObstacles: WorldObstacle[] = [];
+  private secretWallObstacle: WorldObstacle | null = null;
+  private secretCryptOpened = false;
+  private secretCryptOpenAnim = 0;
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
@@ -84,6 +90,7 @@ export class DarkFantasyWorld {
   private ashPoints!: THREE.Points;
   private ashPositions!: Float32Array;
   private ashSeeds!: Float32Array;
+  private skyMat: THREE.ShaderMaterial | null = null;
   private eclipseHaloMesh!: THREE.Mesh;
   private sanctumVorgrathSigilMat: THREE.MeshStandardMaterial | null = null;
   private sanctumCoreMat: THREE.MeshStandardMaterial | null = null;
@@ -91,6 +98,18 @@ export class DarkFantasyWorld {
   private sanctumVorgrathCrestRing: THREE.Mesh | null = null;
   private pantheonVeilAura2: THREE.Mesh | null = null;
   private pantheonVeilAura3: THREE.Mesh | null = null;
+
+  // Post-victory & City hub animated elements
+  private purifiedSaplingGroup: THREE.Group | null = null;
+  private horizonFissureGroup: THREE.Group | null = null;
+  private horizonFissureMat: THREE.MeshBasicMaterial | null = null;
+  private secretDoorMeshGroup: THREE.Group | null = null;
+  private secretDoorBaseY = 0;
+
+  readonly cityBuilder: CinzavaleCityBuilder;
+  readonly cityNpcs: CinzavaleNpcSystem;
+  readonly forgottenPath: ForgottenPathAndClearing;
+  private cityBellManualTimer = 0;
 
   private readonly camoTrees: Array<{
     group: THREE.Group;
@@ -180,22 +199,55 @@ export class DarkFantasyWorld {
 
     this.buildSkyDome();
     this.buildTerrain(textures);
-    this.buildStoneCauseway(stoneMat);
-    this.buildSpawnPlaza(stoneMat, darkSlateMat, ironMat, emberMat);
-    this.buildRuinsAndArches(stoneMat, darkSlateMat, ironMat, emberMat);
+
+    this.cityBuilder = new CinzavaleCityBuilder(forestBarkMat);
+    this.cityNpcs = new CinzavaleNpcSystem();
+    this.forgottenPath = new ForgottenPathAndClearing(forestBarkMat);
+    this.group.add(this.cityBuilder.group, this.cityNpcs.group, this.forgottenPath.group);
+    this.obstacles.push(...this.cityBuilder.obstacles, ...this.forgottenPath.obstacles);
+
+    // Gatehouse exterior braziers framing the drawbridge threshold without obstructing passage
+    this.addBrazier(-3.8, 44.8, ironMat, emberMat, true, 0.4);
+    this.addBrazier(3.8, 44.8, ironMat, emberMat, true, 2.2);
+
+    this.buildHiddenCryptStructure(stoneMat, darkSlateMat, ironMat);
     this.buildForestClearing(textures, forestBarkMat, mossCanopyMat);
     this.buildClearingCamouflageAndAtmosphere(textures, forestBarkMat, mossCanopyMat, deadWoodMat);
     this.buildBarricadeTrees(forestBarkMat, mossCanopyMat);
     this.buildSanctumLandmark(stoneMat, darkSlateMat, ironMat, emberMat, eclipseRingMat, forestBarkMat);
     this.buildPantheonRidgeMonoliths(stoneMat, darkSlateMat);
+    this.buildHorizonFissure();
     this.buildDeadTrees(deadWoodMat);
     this.buildPerimeterRocks(darkSlateMat);
     this.buildAshParticles(textures);
   }
 
-  getActiveObstacles(): readonly WorldObstacle[] {
-    if (!this.barricadesActive) return this.obstacles;
-    return [...this.obstacles, ...this.barricadeObstacles];
+  getActiveObstacles(drawbridgeLowered = true): readonly WorldObstacle[] {
+    const extras: WorldObstacle[] = [];
+    if (this.barricadesActive) {
+      extras.push(...this.barricadeObstacles);
+    }
+    if (!this.secretCryptOpened && this.secretWallObstacle) {
+      extras.push(this.secretWallObstacle);
+    }
+    const bridgeObs = this.cityBuilder.getDynamicDrawbridgeObstacle(drawbridgeLowered);
+    if (bridgeObs) {
+      extras.push(bridgeObs);
+    }
+    if (extras.length === 0) return this.obstacles;
+    return [...this.obstacles, ...extras];
+  }
+
+  setSecretCryptOpened(opened: boolean): void {
+    this.secretCryptOpened = opened;
+  }
+
+  isSecretCryptOpened(): boolean {
+    return this.secretCryptOpened;
+  }
+
+  ringCityBell(duration = 4.2): void {
+    this.cityBellManualTimer = Math.max(this.cityBellManualTimer, duration);
   }
 
   getBarricadeImpactPoints(): ReadonlyArray<{ x: number; y: number; z: number }> {
@@ -207,7 +259,7 @@ export class DarkFantasyWorld {
   }
 
   private buildSkyDome(): void {
-    const skyGeo = new THREE.SphereGeometry(240, 32, 20);
+    const skyGeo = new THREE.SphereGeometry(440, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -216,6 +268,8 @@ export class DarkFantasyWorld {
         uTopColor: { value: new THREE.Color(GAME_CONFIG.atmosphere.skyTopHex) },
         uHorizonColor: { value: new THREE.Color(GAME_CONFIG.atmosphere.skyHorizonHex) },
         uSunDir: { value: new THREE.Vector3(0.0, 0.36, -0.93).normalize() },
+        uEclipseAmount: { value: 0.0 },
+        uHorizonFissure: { value: 0.0 },
       },
       vertexShader: `
         varying vec3 vWorldDir;
@@ -229,28 +283,39 @@ export class DarkFantasyWorld {
         uniform vec3 uTopColor;
         uniform vec3 uHorizonColor;
         uniform vec3 uSunDir;
+        uniform float uEclipseAmount;
+        uniform float uHorizonFissure;
         varying vec3 vWorldDir;
 
         void main() {
           vec3 dir = normalize(vWorldDir);
           float h = clamp(dir.y * 1.4 + 0.08, 0.0, 1.0);
-          vec3 sky = mix(uHorizonColor, uTopColor, pow(h, 0.65));
+          vec3 top = mix(uTopColor, vec3(0.025, 0.015, 0.045), uEclipseAmount * 0.72);
+          vec3 horiz = mix(uHorizonColor, vec3(0.16, 0.06, 0.09), uEclipseAmount * 0.65);
+          vec3 sky = mix(horiz, top, pow(h, 0.65));
 
           // Eclipsed black sun with smoldering corona over the northern sanctum ridge
           float sunDot = dot(dir, uSunDir);
-          float corona = smoothstep(0.985, 0.9965, sunDot) * 0.72;
-          float outerGlow = pow(max(sunDot, 0.0), 28.0) * 0.24;
-          float blackCore = smoothstep(0.9968, 0.998, sunDot);
+          float corona = smoothstep(0.984 - uEclipseAmount * 0.008, 0.9965, sunDot) * (0.72 + uEclipseAmount * 0.85);
+          float outerGlow = pow(max(sunDot, 0.0), 28.0 - uEclipseAmount * 10.0) * (0.24 + uEclipseAmount * 0.38);
+          float blackCore = smoothstep(0.9968 - uEclipseAmount * 0.0022, 0.998, sunDot);
 
-          vec3 coronaColor = vec3(0.86, 0.52, 0.24);
+          vec3 coronaColor = mix(vec3(0.86, 0.52, 0.24), vec3(0.96, 0.28, 0.16), uEclipseAmount);
           sky += coronaColor * (corona + outerGlow);
-          sky = mix(sky, vec3(0.02, 0.02, 0.03), blackCore);
+          sky = mix(sky, vec3(0.01, 0.01, 0.02), blackCore);
+
+          // Post-victory horizon fissure glow over the far north ridge
+          if (uHorizonFissure > 0.01) {
+            float northColumn = exp(-abs(dir.x) * 26.0) * smoothstep(-0.08, 0.38, dir.y) * smoothstep(-0.3, -0.85, dir.z);
+            sky += vec3(0.95, 0.66, 0.28) * northColumn * uHorizonFissure * 0.55;
+          }
 
           gl_FragColor = vec4(sky, 1.0);
         }
       `,
     });
 
+    this.skyMat = skyMat;
     this.geometries.push(skyGeo);
     this.materials.push(skyMat);
     const skyDome = new THREE.Mesh(skyGeo, skyMat);
@@ -259,8 +324,8 @@ export class DarkFantasyWorld {
   }
 
   private buildTerrain(textures: ProceduralTextureSet): void {
-    const size = 148;
-    const segs = 68;
+    const size = 510;
+    const segs = 150;
     const geo = new THREE.PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
 
@@ -277,11 +342,12 @@ export class DarkFantasyWorld {
       const y = terrainHeightAt(x, z);
       posAttr.setY(i, y);
 
-      const roadDist = Math.abs(x - Math.sin(z * 0.08) * 1.4);
-      const onRoad = z < 14 && z > -35 ? Math.max(0, 1 - roadDist / 4.2) : 0;
+      const roadDist = Math.abs(x - forgottenPathCenterX(z));
+      const onRoad = z < 155 && z > -182 ? Math.max(0, 1 - roadDist / 5.4) : 0;
+      const inCity = Math.hypot(x - GAME_CONFIG.city.x, z - GAME_CONFIG.city.z) < 60 ? 0.52 : 0;
       const ridgeBlend = Math.min(1, Math.max(0, (y - 2.0) / 5.5));
 
-      tmp.copy(cEarth).lerp(cRoad, onRoad * 0.65).lerp(cRidge, ridgeBlend * 0.75);
+      tmp.copy(cEarth).lerp(cRoad, Math.max(onRoad * 0.65, inCity)).lerp(cRidge, ridgeBlend * 0.75);
       colors[i * 3] = tmp.r;
       colors[i * 3 + 1] = tmp.g;
       colors[i * 3 + 2] = tmp.b;
@@ -309,120 +375,7 @@ export class DarkFantasyWorld {
     this.group.add(terrain);
   }
 
-  private buildStoneCauseway(stoneMat: THREE.Material): void {
-    const slabGeo = new THREE.BoxGeometry(1.75, 0.12, 1.35);
-    this.geometries.push(slabGeo);
 
-    const pavers: Array<{ x: number; z: number; rotY: number; scaleX: number; scaleZ: number }> = [];
-    for (let z = 13.5; z >= -12.5; z -= 1.55) {
-      const centerX = Math.sin(z * 0.08) * 1.4;
-      for (const offset of [-0.95, 0.95]) {
-        const px = centerX + offset + ((Math.sin(z * 2.1 + offset) * 0.14));
-        const pz = z + Math.cos(z * 1.7 + offset) * 0.1;
-        pavers.push({
-          x: px,
-          z: pz,
-          rotY: Math.sin(z * 0.4 + offset) * 0.12,
-          scaleX: 0.9 + Math.abs(Math.sin(z * 3.1)) * 0.25,
-          scaleZ: 0.92 + Math.abs(Math.cos(z * 2.3)) * 0.18,
-        });
-      }
-    }
-
-    const instanced = new THREE.InstancedMesh(slabGeo, stoneMat, pavers.length);
-    instanced.receiveShadow = true;
-    instanced.castShadow = false;
-
-    const dummy = new THREE.Object3D();
-    const tint = new THREE.Color();
-    pavers.forEach((p, idx) => {
-      const groundY = terrainHeightAt(p.x, p.z);
-      dummy.position.set(p.x, groundY + 0.025, p.z);
-      dummy.rotation.set(0, p.rotY, 0);
-      dummy.scale.set(p.scaleX, 1, p.scaleZ);
-      dummy.updateMatrix();
-      instanced.setMatrixAt(idx, dummy.matrix);
-
-      const v = 0.85 + ((idx * 37) % 100) / 500;
-      tint.setRGB(v, v, v * 1.03);
-      instanced.setColorAt(idx, tint);
-    });
-
-    instanced.instanceMatrix.needsUpdate = true;
-    if (instanced.instanceColor) instanced.instanceColor.needsUpdate = true;
-    instanced.computeBoundingSphere();
-    this.group.add(instanced);
-  }
-
-  private buildSpawnPlaza(
-    stoneMat: THREE.Material,
-    darkSlateMat: THREE.Material,
-    ironMat: THREE.Material,
-    emberMat: THREE.Material,
-  ): void {
-    const cx = GAME_CONFIG.player.spawnX;
-    const cz = GAME_CONFIG.player.spawnZ + 1.5;
-    const baseY = terrainHeightAt(cx, cz);
-
-    // Circular flagstone dais (offset +0.025 above terrain so no Z-fighting)
-    const daisGeo = new THREE.CylinderGeometry(5.8, 6.2, 0.14, 24);
-    const ringGeo = new THREE.TorusGeometry(5.7, 0.18, 8, 32);
-    this.geometries.push(daisGeo, ringGeo);
-
-    const dais = new THREE.Mesh(daisGeo, darkSlateMat);
-    dais.position.set(cx, baseY + 0.025, cz);
-    dais.receiveShadow = true;
-
-    const ring = new THREE.Mesh(ringGeo, stoneMat);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.set(cx, baseY + 0.1, cz);
-    ring.receiveShadow = true;
-    ring.castShadow = true;
-
-    this.group.add(dais, ring);
-
-    // Curved bastion ruin parapet segments framing the southern/side edges (leaving north road open!)
-    const blockGeo = new THREE.BoxGeometry(2.2, 1.35, 0.72);
-    const capGeo = new THREE.BoxGeometry(2.34, 0.2, 0.86);
-    this.geometries.push(blockGeo, capGeo);
-
-    // Angles around +Z (0 rad) put walls along the southern rim behind spawn, leaving north (-Z) open
-    const angles = [-0.88, -0.34, 0.34, 0.88];
-    for (let i = 0; i < angles.length; i++) {
-      const a = angles[i];
-      const wx = cx + Math.sin(a) * 6.35;
-      const wz = cz + Math.cos(a) * 6.35;
-      const wy = terrainHeightAt(wx, wz);
-
-      const wallGroup = new THREE.Group();
-      wallGroup.position.set(wx, wy, wz);
-      wallGroup.rotation.y = a;
-
-      const block = new THREE.Mesh(blockGeo, stoneMat);
-      block.position.y = 0.67;
-      block.castShadow = true;
-      block.receiveShadow = true;
-
-      const cap = new THREE.Mesh(capGeo, darkSlateMat);
-      cap.position.y = 1.42;
-      cap.castShadow = true;
-
-      wallGroup.add(block, cap);
-      this.group.add(wallGroup);
-
-      this.obstacles.push({
-        kind: 'circle',
-        id: `plaza-wall-${i}`,
-        x: wx,
-        z: wz,
-        radius: 1.15,
-      });
-    }
-
-    // Twin iron braziers flanking the plaza exit northwards
-    this.addBrazier(-4.1, 6.6, ironMat, emberMat, true, 0);
-    this.addBrazier(4.1, 6.6, ironMat, emberMat, true, 1.7);
-  }
 
   private addBrazier(
     x: number,
@@ -482,103 +435,72 @@ export class DarkFantasyWorld {
     });
   }
 
-  private buildRuinsAndArches(
+  /**
+   * Builds the East Ruin Crypt enclosure & movable sealed stone door at (19.0, -124.0).
+   * The door has a real WorldObstacle collider until the 2-brazier environmental puzzle opens it.
+   */
+  private buildHiddenCryptStructure(
     stoneMat: THREE.Material,
     darkSlateMat: THREE.Material,
     ironMat: THREE.Material,
-    emberMat: THREE.Material,
   ): void {
-    // Broken stone archway spanning the road at z = -8 leading into the dark forest clearing
-    this.createRuinedArchway(0, -8, 0.08, stoneMat, darkSlateMat);
+    // Crypt enclosure walls framing a reachable chamber around (22.0, -124.0)
+    this.createRuinWallSegment(22.0, -127.0, 0, 5.4, 3.0, 0.9, stoneMat, darkSlateMat, 'crypt-north-wall');
+    this.createRuinWallSegment(24.6, -124.0, Math.PI * 0.5, 6.2, 3.0, 0.9, stoneMat, darkSlateMat, 'crypt-east-wall');
 
-    // Flank ruined walls & pillars kept outside the 15.5m forest clearing arena
-    this.createRuinWallSegment(-8.5, 2.0, 0.35, 4.4, 2.8, 0.9, stoneMat, darkSlateMat, 'west-bastion-wall');
-    this.createRuinWallSegment(9.2, -1.5, -0.28, 4.8, 3.1, 0.95, stoneMat, darkSlateMat, 'east-bastion-wall');
-    this.createRuinWallSegment(-16.2, -13.5, 0.24, 5.0, 3.4, 1.0, stoneMat, darkSlateMat, 'west-clearing-wall');
-    this.createRuinWallSegment(16.4, -14.2, -0.25, 4.8, 3.0, 1.0, stoneMat, darkSlateMat, 'east-clearing-wall');
+    const doorX = 19.0;
+    const doorZ = -124.0;
+    const doorY = terrainHeightAt(doorX, doorZ);
+    this.secretDoorBaseY = doorY;
 
-    // Broken fluted pillars flanking the causeway entrance and north sanctum approach
-    const pillarCoords: Array<[number, number, number]> = [
-      [-5.2, -2.5, 3.2],
-      [5.4, -3.5, 2.5],
-      [-5.6, -11.0, 3.5],
-      [5.5, -11.2, 2.9],
-      [-6.4, -44.2, 3.8],
-      [6.4, -44.6, 3.2],
-    ];
-    for (const [px, pz, height] of pillarCoords) {
-      this.createBrokenPillar(px, pz, height, stoneMat, darkSlateMat);
-    }
+    const slabGeo = new THREE.BoxGeometry(0.95, 3.1, 2.8);
+    const frameGeo = new THREE.BoxGeometry(1.15, 3.4, 0.65);
+    const sealBandGeo = new THREE.BoxGeometry(1.02, 0.18, 2.4);
+    this.geometries.push(slabGeo, frameGeo, sealBandGeo);
 
-    // Twin braziers marking the entrance threshold into the Forest Clearing
-    this.addBrazier(-4.2, -11.8, ironMat, emberMat, true, 3.1);
-    this.addBrazier(4.2, -11.8, ironMat, emberMat, true, 4.6);
-  }
+    const runeBandMat = new THREE.MeshStandardMaterial({
+      color: 0xd99b42,
+      emissive: 0xb85a1c,
+      emissiveIntensity: 1.25,
+      roughness: 0.35,
+    });
+    this.materials.push(runeBandMat);
 
-  private createRuinedArchway(
-    cx: number,
-    cz: number,
-    rotY: number,
-    stoneMat: THREE.Material,
-    darkSlateMat: THREE.Material,
-  ): void {
-    const archGroup = new THREE.Group();
-    const baseY = terrainHeightAt(cx, cz);
-    archGroup.position.set(cx, baseY, cz);
-    archGroup.rotation.y = rotY;
+    const frameL = new THREE.Mesh(frameGeo, darkSlateMat);
+    frameL.position.set(doorX, doorY + 1.65, doorZ - 1.55);
+    frameL.castShadow = true;
+    const frameR = new THREE.Mesh(frameGeo, darkSlateMat);
+    frameR.position.set(doorX, doorY + 1.65, doorZ + 1.55);
+    frameR.castShadow = true;
+    this.group.add(frameL, frameR);
 
-    const pierWidth = 1.25;
-    const pierDepth = 1.35;
-    const pierHeight = 4.6;
-    const halfSpan = 3.3;
+    this.obstacles.push(
+      { kind: 'circle', id: 'crypt-frame-l', x: doorX, z: doorZ - 1.55, radius: 0.62 },
+      { kind: 'circle', id: 'crypt-frame-r', x: doorX, z: doorZ + 1.55, radius: 0.62 },
+    );
 
-    const pierGeo = new THREE.BoxGeometry(pierWidth, pierHeight, pierDepth);
-    const plinthGeo = new THREE.BoxGeometry(pierWidth + 0.35, 0.45, pierDepth + 0.35);
-    const lintelLeftGeo = new THREE.BoxGeometry(2.9, 0.72, pierDepth + 0.15);
-    const lintelRightGeo = new THREE.BoxGeometry(2.1, 0.65, pierDepth + 0.15);
-    this.geometries.push(pierGeo, plinthGeo, lintelLeftGeo, lintelRightGeo);
+    const doorGroup = new THREE.Group();
+    doorGroup.position.set(doorX, doorY, doorZ);
+    const slab = new THREE.Mesh(slabGeo, stoneMat);
+    slab.position.y = 1.52;
+    slab.castShadow = true;
+    slab.receiveShadow = true;
+    const sealBand = new THREE.Mesh(sealBandGeo, runeBandMat);
+    sealBand.position.y = 1.6;
+    const ironBar = new THREE.Mesh(sealBandGeo, ironMat);
+    ironBar.position.y = 0.9;
+    doorGroup.add(slab, sealBand, ironBar);
+    this.group.add(doorGroup);
+    this.secretDoorMeshGroup = doorGroup;
 
-    for (const side of [-1, 1]) {
-      const px = side * halfSpan;
-      const plinth = new THREE.Mesh(plinthGeo, darkSlateMat);
-      plinth.position.set(px, 0.22, 0);
-      plinth.castShadow = true;
-      plinth.receiveShadow = true;
-
-      const pier = new THREE.Mesh(pierGeo, stoneMat);
-      pier.position.set(px, pierHeight * 0.5 + 0.3, 0);
-      pier.castShadow = true;
-      pier.receiveShadow = true;
-
-      archGroup.add(plinth, pier);
-
-      // Register world-space circular obstacle for each pier
-      const cosR = Math.cos(rotY);
-      const sinR = Math.sin(rotY);
-      const worldX = cx + px * cosR;
-      const worldZ = cz - px * sinR;
-      this.obstacles.push({
-        kind: 'circle',
-        id: `arch-pier-${side > 0 ? 'r' : 'l'}`,
-        x: worldX,
-        z: worldZ,
-        radius: 0.85,
-      });
-    }
-
-    // Fractured overhead lintel blocks (broken in center so sky peeks through)
-    const leftBeam = new THREE.Mesh(lintelLeftGeo, stoneMat);
-    leftBeam.position.set(-2.15, pierHeight + 0.45, 0);
-    leftBeam.rotation.z = -0.09;
-    leftBeam.castShadow = true;
-
-    const rightBeam = new THREE.Mesh(lintelRightGeo, darkSlateMat);
-    rightBeam.position.set(2.55, pierHeight + 0.38, 0);
-    rightBeam.rotation.z = 0.12;
-    rightBeam.castShadow = true;
-
-    archGroup.add(leftBeam, rightBeam);
-    this.group.add(archGroup);
+    this.secretWallObstacle = {
+      kind: 'box',
+      id: 'secret-hidden-wall',
+      x: doorX,
+      z: doorZ,
+      halfWidth: 0.72,
+      halfDepth: 1.48,
+    };
   }
 
   private createRuinWallSegment(
@@ -635,47 +557,7 @@ export class DarkFantasyWorld {
     });
   }
 
-  private createBrokenPillar(
-    x: number,
-    z: number,
-    height: number,
-    stoneMat: THREE.Material,
-    darkSlateMat: THREE.Material,
-  ): void {
-    const y = terrainHeightAt(x, z);
-    const pGroup = new THREE.Group();
-    pGroup.position.set(x, y, z);
 
-    const plinthGeo = new THREE.BoxGeometry(1.15, 0.35, 1.15);
-    const shaftGeo = new THREE.CylinderGeometry(0.36, 0.42, height, 10);
-    const capGeo = new THREE.ConeGeometry(0.45, 0.4, 7);
-    this.geometries.push(plinthGeo, shaftGeo, capGeo);
-
-    const plinth = new THREE.Mesh(plinthGeo, darkSlateMat);
-    plinth.position.y = 0.15;
-    plinth.receiveShadow = true;
-
-    const shaft = new THREE.Mesh(shaftGeo, stoneMat);
-    shaft.position.y = height * 0.5 + 0.25;
-    shaft.castShadow = true;
-    shaft.receiveShadow = true;
-
-    const brokenTop = new THREE.Mesh(capGeo, darkSlateMat);
-    brokenTop.position.y = height + 0.32;
-    brokenTop.rotation.set(0.25, 0.7, 0.18);
-    brokenTop.castShadow = true;
-
-    pGroup.add(plinth, shaft, brokenTop);
-    this.group.add(pGroup);
-
-    this.obstacles.push({
-      kind: 'circle',
-      id: `pillar-${x.toFixed(1)}-${z.toFixed(1)}`,
-      x,
-      z,
-      radius: 0.65,
-    });
-  }
 
   /**
    * Builds the monumental end-of-map gothic sanctuary ("Santuário dos Sem-Deus") at (0, -54):
@@ -955,6 +837,43 @@ export class DarkFantasyWorld {
   }
 
   /**
+   * Builds a distant golden-amber vertical fissure in the northern sky beyond the Sanctum
+   * that tears open once Vorgrath falls.
+   */
+  private buildHorizonFissure(): void {
+    const g = new THREE.Group();
+    const x = 0;
+    const z = -212;
+    const y = terrainHeightAt(x, z);
+    g.position.set(x, y, z);
+
+    this.horizonFissureMat = new THREE.MeshBasicMaterial({
+      color: 0xffb85c,
+      transparent: true,
+      opacity: 0.0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const fissureGeo = new THREE.PlaneGeometry(3.2, 42);
+    const haloGeo = new THREE.RingGeometry(1.8, 3.6, 24);
+    this.geometries.push(fissureGeo, haloGeo);
+    this.materials.push(this.horizonFissureMat);
+
+    const beamA = new THREE.Mesh(fissureGeo, this.horizonFissureMat);
+    beamA.position.y = 21;
+    const beamB = new THREE.Mesh(fissureGeo, this.horizonFissureMat);
+    beamB.position.y = 21;
+    beamB.rotation.y = Math.PI * 0.35;
+    const halo = new THREE.Mesh(haloGeo, this.horizonFissureMat);
+    halo.position.y = 14;
+    g.add(beamA, beamB, halo);
+    g.visible = false;
+    this.horizonFissureGroup = g;
+    this.group.add(g);
+  }
+
+  /**
    * Builds two distant veiled Pantheon monolith thrones perched on the northern ridge beyond
    * the Sanctum (used strictly as unawakened, undefined Pantheon slots during the post-victory vision).
    */
@@ -975,8 +894,8 @@ export class DarkFantasyWorld {
     this.materials.push(veilAuraMat);
 
     const placements: Array<{ x: number; z: number; rotY: number; slot: 2 | 3 }> = [
-      { x: -11.5, z: -68.5, rotY: 0.34, slot: 2 },
-      { x: 11.5, z: -68.5, rotY: -0.34, slot: 3 },
+      { x: -12.5, z: -198.0, rotY: 0.34, slot: 2 },
+      { x: 12.5, z: -198.0, rotY: -0.34, slot: 3 },
     ];
 
     for (const pl of placements) {
@@ -1079,6 +998,53 @@ export class DarkFantasyWorld {
     };
   }
 
+  getCityInteractionInfo(
+    playerX: number,
+    playerZ: number,
+    vorgrathDefeated: boolean,
+    eclipseTotal: boolean,
+  ): {
+    kind: 'fountain' | 'bell' | null;
+    promptText: string;
+    title: string;
+    statusLabel: string;
+    body: string;
+  } | null {
+    const distFountain = Math.hypot(playerX - GAME_CONFIG.city.x, playerZ - GAME_CONFIG.city.z);
+    if (distFountain <= 5.8) {
+      return {
+        kind: 'fountain',
+        promptText: '[E] Examinar Fonte das Cinzas',
+        title: 'Fonte das Cinzas — Cinzavale',
+        statusLabel: eclipseTotal
+          ? 'ÁGUAS TURVAS SOB O ECLIPSE'
+          : vorgrathDefeated
+            ? 'ÁGUAS PURIFICADAS PELA QUEDA DE VORGRATH'
+            : 'MARCO CENTRAL DA CIDADE',
+        body: eclipseTotal
+          ? 'As águas da fonte espelham a coroa rubra do Eclipse. Os antigos cidadãos diziam que apenas neste instante a runa do oeste pode ser decifrada.'
+          : vorgrathDefeated
+            ? 'Um brilho dourado sobe das profundezas da fonte desde que Vorgrath tombou. A cidade sente que o peso sobre a floresta mudou — mas algo maior se move ao norte.'
+            : 'Construída sobre nascentes antigas de Cinzavale. Suas águas frias mantêm as últimas brasas de esperança dos vigias.',
+      };
+    }
+
+    const distBell = Math.hypot(playerX - 13.5, playerZ - 89.0);
+    if (distBell <= 4.4) {
+      return {
+        kind: 'bell',
+        promptText: '[E] Tocar Sino da Torre',
+        title: 'Torre do Sino de Cinzavale',
+        statusLabel: vorgrathDefeated ? 'SINO DO DESPERTAR' : 'VIGÍLIA DA MURALHA',
+        body: vorgrathDefeated
+          ? 'O badalar ecoa por todo o vale até a clareira ao norte, anunciando que um deus caiu — e que os outros guardiões despertaram.'
+          : 'O grande sino de bronze que outrora soava quando o Eclipse cobria o céu ou quando um campeão partia rumo ao norte.',
+      };
+    }
+
+    return null;
+  }
+
   private buildForestClearing(
     textures: ProceduralTextureSet,
     forestBarkMat: THREE.Material,
@@ -1088,8 +1054,8 @@ export class DarkFantasyWorld {
     const az = GAME_CONFIG.boss.arenaZ;
     const baseY = terrainHeightAt(ax, az);
 
-    // Subtle organic forest earth patch defining the clearing floor
-    const floorGeo = new THREE.CircleGeometry(14.0, 32);
+    // Subtle organic forest earth patch defining the 22.5m clearing floor at (0, -134)
+    const floorGeo = new THREE.CircleGeometry(22.5, 36);
     const floorMat = new THREE.MeshStandardMaterial({
       color: 0x3b352d,
       map: textures.earthAlbedo,
@@ -1110,7 +1076,7 @@ export class DarkFantasyWorld {
     this.group.add(clearingFloor);
 
     // Multi-layered ancient forest:
-    // Ring 1 (clearing border 16.4-19.5m) + Ring 2 (dense outer woods 22.5-42m)
+    // Ring 1 (clearing border 24.5-27.7m) + Ring 2 (dense outer woods 30.5-52m)
     const trunkCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0, 0),
       new THREE.Vector3(0.22, 2.2, -0.14),
@@ -1145,20 +1111,23 @@ export class DarkFantasyWorld {
       phase: number;
     }> = [];
 
-    // Ring 1: 24 clearing border trees (varied tilt, height, and root-vines; south & north corridors clear)
-    const ring1Count = 24;
+    // Ring 1: 30 clearing border trees framing the 22.5m arena (south & north corridors clear)
+    const ring1Count = 30;
     for (let i = 0; i < ring1Count; i++) {
       const a = (i / ring1Count) * Math.PI * 2;
-      const dist = 16.5 + (i % 3) * 1.6;
+      const dist = 24.5 + (i % 3) * 1.6;
       const tx = ax + Math.cos(a) * dist;
       const tz = az + Math.sin(a) * dist;
 
-      if (Math.abs(tx) < 5.6 && (tz > -15 || tz < -38)) {
+      if (Math.abs(tx - forgottenPathCenterX(tz)) < 5.6 && tz > az + 14) {
+        continue;
+      }
+      if (Math.abs(tx) < 6.0 && tz < az - 18) {
         continue;
       }
 
       const ty = terrainHeightAt(tx, tz);
-      const scale = 0.92 + ((i * 29) % 12) * 0.048;
+      const scale = 0.96 + ((i * 29) % 12) * 0.05;
       placedForest.push({
         tx,
         ty: ty - 0.15,
@@ -1179,21 +1148,24 @@ export class DarkFantasyWorld {
       });
     }
 
-    // Ring 2 & 3: Dense dark forest canopy framing the entire clearing and road flanks
-    const outerCount = 58;
+    // Ring 2 & 3: Dense dark forest canopy framing the far northern woods & path approach
+    const outerCount = 68;
     for (let i = 0; i < outerCount; i++) {
       const a = (i / outerCount) * Math.PI * 2 + 0.07;
-      const dist = 22.8 + ((i * 37) % 19) * 1.05;
+      const dist = 30.5 + ((i * 37) % 19) * 1.15;
       const tx = ax + Math.cos(a) * dist;
       const tz = az + Math.sin(a) * dist;
 
-      if (Math.abs(tx) < 7.2 && (tz > -14 || tz < -43)) continue;
-      if (Math.hypot(tx - GAME_CONFIG.landmark.x, tz - GAME_CONFIG.landmark.z) < 11.5) continue;
+      if (Math.abs(tx - forgottenPathCenterX(tz)) < 7.2 && tz > az + 16) continue;
+      if (Math.abs(tx) < 7.4 && tz < az - 18) continue;
+      if (Math.hypot(tx - GAME_CONFIG.landmark.x, tz - GAME_CONFIG.landmark.z) < 12.0) continue;
       if (Math.hypot(tx - GAME_CONFIG.player.spawnX, tz - GAME_CONFIG.player.spawnZ) < 12.0) continue;
+      if (Math.hypot(tx - GAME_CONFIG.city.x, tz - GAME_CONFIG.city.z) < 68.0) continue;
+      if (Math.hypot(tx - 22.0, tz - (-124.0)) < 6.0) continue;
       if (Math.hypot(tx, tz) > GAME_CONFIG.worldRadius - 4.5) continue;
 
       const ty = terrainHeightAt(tx, tz);
-      const scale = 0.82 + ((i * 43) % 14) * 0.05;
+      const scale = 0.86 + ((i * 43) % 14) * 0.05;
       placedForest.push({
         tx,
         ty: ty - 0.18,
@@ -1260,7 +1232,7 @@ export class DarkFantasyWorld {
         this.forestCanopyBInstanced,
         this.forestVineInstanced,
       );
-      this.updateTreeMatrices(0, 0);
+      this.updateTreeMatrices(0, 0, 0);
       this.forestTrunkInstanced.computeBoundingSphere();
       this.forestLimbAInstanced.computeBoundingSphere();
       this.forestLimbBInstanced.computeBoundingSphere();
@@ -1269,8 +1241,8 @@ export class DarkFantasyWorld {
       this.forestVineInstanced.computeBoundingSphere();
     }
 
-    // Undergrowth shrubs & ferns tucked along the forest border
-    const shrubCount = 54;
+    // Undergrowth shrubs & ferns tucked along the 22.5m clearing border
+    const shrubCount = 60;
     this.shrubInstanced = new THREE.InstancedMesh(shrubGeo, mossCanopyMat, shrubCount);
     this.shrubInstanced.receiveShadow = true;
     this.shrubInstanced.castShadow = true;
@@ -1278,10 +1250,12 @@ export class DarkFantasyWorld {
     const sColor = new THREE.Color();
     for (let i = 0; i < shrubCount; i++) {
       const a = (i / shrubCount) * Math.PI * 2 + 0.11;
-      const dist = 15.2 + (i % 5) * 2.1;
+      const dist = 22.8 + (i % 5) * 2.2;
       const sx = ax + Math.cos(a) * dist;
       const sz = az + Math.sin(a) * dist;
-      if (Math.abs(sx) < 4.8 && (sz > -14 || sz < -38)) {
+      const blocksSouth = Math.abs(sx - forgottenPathCenterX(sz)) < 5.2 && sz > az + 14;
+      const blocksNorth = Math.abs(sx) < 5.4 && sz < az - 18;
+      if (blocksSouth || blocksNorth) {
         sDummy.scale.setScalar(0);
         sDummy.position.set(0, -30, 0);
       } else {
@@ -1331,21 +1305,21 @@ export class DarkFantasyWorld {
       scale: number;
       delay: number;
     }> = [
-      // South clearing entrance closure (blocking exit behind player at z ~ -10.5)
-      { id: 'barricade-s1', sx: -5.9, sz: -10.8, ex: -2.9, ez: -10.4, endRotY: 0.25, endRotZ: -Math.PI * 0.49, halfWidth: 2.35, halfDepth: 0.95, scale: 1.0, delay: 0.0 },
-      { id: 'barricade-s2', sx: 5.9, sz: -10.6, ex: 2.8, ez: -10.3, endRotY: -0.22, endRotZ: Math.PI * 0.49, halfWidth: 2.35, halfDepth: 0.95, scale: 1.05, delay: 0.06 },
-      { id: 'barricade-s3', sx: -6.4, sz: -11.6, ex: 0.0, ez: -10.9, endRotY: 0.08, endRotZ: -Math.PI * 0.48, halfWidth: 2.45, halfDepth: 0.95, scale: 0.96, delay: 0.14 },
-      { id: 'barricade-s4', sx: 7.4, sz: -12.8, ex: 5.6, ez: -11.5, endRotY: -0.52, endRotZ: Math.PI * 0.47, halfWidth: 2.0, halfDepth: 1.35, scale: 1.08, delay: 0.18 },
-      // North sanctum exit closure (blocking z ~ -39.0)
-      { id: 'barricade-n1', sx: -5.8, sz: -39.1, ex: -2.7, ez: -39.0, endRotY: -0.18, endRotZ: -Math.PI * 0.49, halfWidth: 2.35, halfDepth: 0.95, scale: 1.02, delay: 0.05 },
-      { id: 'barricade-n2', sx: 5.9, sz: -39.0, ex: 2.7, ez: -38.9, endRotY: 0.2, endRotZ: Math.PI * 0.49, halfWidth: 2.35, halfDepth: 0.95, scale: 1.0, delay: 0.12 },
-      { id: 'barricade-n3', sx: 6.4, sz: -37.8, ex: 0.1, ez: -39.4, endRotY: -0.1, endRotZ: Math.PI * 0.48, halfWidth: 2.45, halfDepth: 0.95, scale: 1.06, delay: 0.2 },
-      { id: 'barricade-n4', sx: -7.5, sz: -37.6, ex: -5.8, ez: -38.4, endRotY: 0.48, endRotZ: -Math.PI * 0.48, halfWidth: 2.0, halfDepth: 1.35, scale: 0.95, delay: 0.24 },
-      // West & East clearing flanks (reinforcing natural perimeter barrier)
-      { id: 'barricade-w1', sx: -16.8, sz: -20.5, ex: -14.8, ez: -21.0, endRotY: 1.35, endRotZ: -Math.PI * 0.49, halfWidth: 1.05, halfDepth: 2.35, scale: 1.04, delay: 0.1 },
-      { id: 'barricade-w2', sx: -16.6, sz: -30.2, ex: -14.6, ez: -29.6, endRotY: 1.72, endRotZ: -Math.PI * 0.48, halfWidth: 1.05, halfDepth: 2.35, scale: 0.98, delay: 0.22 },
-      { id: 'barricade-e1', sx: 16.8, sz: -20.8, ex: 14.8, ez: -21.2, endRotY: -1.42, endRotZ: Math.PI * 0.49, halfWidth: 1.05, halfDepth: 2.35, scale: 1.05, delay: 0.08 },
-      { id: 'barricade-e2', sx: 16.6, sz: -30.5, ex: 14.7, ez: -29.8, endRotY: -1.68, endRotZ: Math.PI * 0.48, halfWidth: 1.05, halfDepth: 2.35, scale: 1.0, delay: 0.2 },
+      // South clearing entrance closure (blocking exit behind player at z ~ -113)
+      { id: 'barricade-s1', sx: -6.2, sz: -113.5, ex: -2.9, ez: -113.0, endRotY: 0.25, endRotZ: -Math.PI * 0.49, halfWidth: 2.45, halfDepth: 0.95, scale: 1.05, delay: 0.0 },
+      { id: 'barricade-s2', sx: 6.2, sz: -113.3, ex: 2.8, ez: -112.9, endRotY: -0.22, endRotZ: Math.PI * 0.49, halfWidth: 2.45, halfDepth: 0.95, scale: 1.08, delay: 0.06 },
+      { id: 'barricade-s3', sx: -6.8, sz: -114.6, ex: 0.0, ez: -113.6, endRotY: 0.08, endRotZ: -Math.PI * 0.48, halfWidth: 2.55, halfDepth: 0.95, scale: 1.02, delay: 0.14 },
+      { id: 'barricade-s4', sx: 7.8, sz: -115.8, ex: 5.8, ez: -114.2, endRotY: -0.52, endRotZ: Math.PI * 0.47, halfWidth: 2.1, halfDepth: 1.35, scale: 1.1, delay: 0.18 },
+      // North sanctum exit closure (blocking z ~ -154.5)
+      { id: 'barricade-n1', sx: -6.2, sz: -154.6, ex: -2.7, ez: -154.5, endRotY: -0.18, endRotZ: -Math.PI * 0.49, halfWidth: 2.45, halfDepth: 0.95, scale: 1.04, delay: 0.05 },
+      { id: 'barricade-n2', sx: 6.2, sz: -154.5, ex: 2.7, ez: -154.4, endRotY: 0.2, endRotZ: Math.PI * 0.49, halfWidth: 2.45, halfDepth: 0.95, scale: 1.02, delay: 0.12 },
+      { id: 'barricade-n3', sx: 6.8, sz: -153.2, ex: 0.1, ez: -155.0, endRotY: -0.1, endRotZ: Math.PI * 0.48, halfWidth: 2.55, halfDepth: 0.95, scale: 1.08, delay: 0.2 },
+      { id: 'barricade-n4', sx: -7.8, sz: -153.0, ex: -5.8, ez: -153.8, endRotY: 0.48, endRotZ: -Math.PI * 0.48, halfWidth: 2.1, halfDepth: 1.35, scale: 0.98, delay: 0.24 },
+      // West & East clearing flanks (reinforcing 22.5m perimeter barrier)
+      { id: 'barricade-w1', sx: -22.2, sz: -126.5, ex: -20.2, ez: -127.0, endRotY: 1.35, endRotZ: -Math.PI * 0.49, halfWidth: 1.15, halfDepth: 2.45, scale: 1.06, delay: 0.1 },
+      { id: 'barricade-w2', sx: -22.0, sz: -140.5, ex: -20.0, ez: -140.0, endRotY: 1.72, endRotZ: -Math.PI * 0.48, halfWidth: 1.15, halfDepth: 2.45, scale: 1.02, delay: 0.22 },
+      { id: 'barricade-e1', sx: 22.2, sz: -126.8, ex: 20.2, ez: -127.2, endRotY: -1.42, endRotZ: Math.PI * 0.49, halfWidth: 1.15, halfDepth: 2.45, scale: 1.06, delay: 0.08 },
+      { id: 'barricade-e2', sx: 22.0, sz: -140.8, ex: 20.0, ez: -140.2, endRotY: -1.68, endRotZ: Math.PI * 0.48, halfWidth: 1.15, halfDepth: 2.45, scale: 1.02, delay: 0.2 },
     ];
 
     for (const sp of specs) {
@@ -1467,12 +1441,12 @@ export class DarkFantasyWorld {
     this.geometries.push(camoTrunkGeo, camoBranchGeo, camoCrownGeo);
 
     const camoPlacements: Array<[number, number, number, number]> = [
-      [-7.8, -20.2, 0.96, 0.4],
-      [8.2, -21.0, 1.05, 1.9],
-      [-9.6, -27.4, 0.92, 2.7],
-      [9.4, -28.8, 1.08, 4.1],
-      [-6.8, -33.6, 1.0, 5.2],
-      [7.4, -33.2, 0.94, 1.1],
+      [-10.2, -121.0, 0.96, 0.4],
+      [10.6, -122.0, 1.05, 1.9],
+      [-13.5, -133.5, 0.92, 2.7],
+      [13.2, -135.5, 1.08, 4.1],
+      [-9.2, -145.5, 1.0, 5.2],
+      [9.8, -144.8, 0.94, 1.1],
     ];
 
     for (const [cx, cz, scale, rotY] of camoPlacements) {
@@ -1521,7 +1495,7 @@ export class DarkFantasyWorld {
       });
     }
 
-    // 2. Exposed gnarled surface roots framing the clearing perimeter
+    // 2. Exposed gnarled surface roots framing the 22.5m clearing perimeter
     const borderRootCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.32, 0),
       new THREE.Vector3(0.42, 0.18, 1.45),
@@ -1531,14 +1505,14 @@ export class DarkFantasyWorld {
     const borderRootGeo = new THREE.TubeGeometry(borderRootCurve, 12, 0.17, 6, false);
     this.geometries.push(borderRootGeo);
 
-    const borderRootCount = 18;
+    const borderRootCount = 24;
     const borderRoots = new THREE.InstancedMesh(borderRootGeo, deadWoodMat, borderRootCount);
     borderRoots.castShadow = true;
     borderRoots.receiveShadow = true;
     const rDummy = new THREE.Object3D();
     for (let i = 0; i < borderRootCount; i++) {
       const a = (i / borderRootCount) * Math.PI * 2 + 0.18;
-      const dist = 14.2 + (i % 3) * 0.9;
+      const dist = 21.8 + (i % 3) * 0.9;
       const rx = ax + Math.cos(a) * dist;
       const rz = az + Math.sin(a) * dist;
       const ry = terrainHeightAt(rx, rz);
@@ -1554,23 +1528,23 @@ export class DarkFantasyWorld {
     this.group.add(borderRoots);
 
     // 3. Low-lying clearing mist planes (subtle atmospheric readability)
-    const mistGeo = new THREE.PlaneGeometry(11.5, 11.5);
+    const mistGeo = new THREE.PlaneGeometry(14.0, 14.0);
     mistGeo.rotateX(-Math.PI / 2);
     const mistMat = new THREE.MeshBasicMaterial({
       map: textures.particleSoft,
       color: 0x4b5c78,
       transparent: true,
-      opacity: 0.075,
+      opacity: 0.08,
       depthWrite: false,
     });
     this.geometries.push(mistGeo);
     this.materials.push(mistMat);
 
     const mistSpots: Array<[number, number, number]> = [
-      [ax - 5.4, az + 4.5, 0.0],
-      [ax + 5.8, az + 3.8, 1.4],
-      [ax - 4.2, az - 5.2, 2.8],
-      [ax + 4.8, az - 4.8, 4.1],
+      [ax - 7.4, az + 6.5, 0.0],
+      [ax + 7.8, az + 5.8, 1.4],
+      [ax - 6.2, az - 7.2, 2.8],
+      [ax + 6.8, az - 6.8, 4.1],
       [ax, az - 1.2, 5.3],
     ];
     for (const [mx, mz, phase] of mistSpots) {
@@ -1586,7 +1560,7 @@ export class DarkFantasyWorld {
     this.groundCrackGroup.position.set(ax, terrainHeightAt(ax, az) + 0.03, az);
     this.groundCrackGroup.visible = false;
 
-    const crackGeo = new THREE.BoxGeometry(0.16, 0.04, 5.4);
+    const crackGeo = new THREE.BoxGeometry(0.18, 0.04, 7.6);
     this.groundCrackMat = new THREE.MeshStandardMaterial({
       color: 0x160c0a,
       emissive: 0x8f2214,
@@ -1603,11 +1577,39 @@ export class DarkFantasyWorld {
       const angle = (i / 8) * Math.PI * 2 + (i % 2) * 0.14;
       const crack = new THREE.Mesh(crackGeo, this.groundCrackMat);
       crack.rotation.y = angle;
-      crack.position.set(Math.sin(angle) * 2.8, 0, Math.cos(angle) * 2.8);
+      crack.position.set(Math.sin(angle) * 3.8, 0, Math.cos(angle) * 3.8);
       crack.scale.set(1.0 + (i % 3) * 0.35, 1, 0.72 + (i % 3) * 0.25);
       this.groundCrackGroup.add(crack);
     }
     this.group.add(this.groundCrackGroup);
+
+    // 5. Post-victory Golden Sapling Bloom at the edge of Vorgrath's clearing
+    const saplingG = new THREE.Group();
+    const sx = -4.6;
+    const sz = az - 4.0;
+    saplingG.position.set(sx, terrainHeightAt(sx, sz), sz);
+    const sTrunkGeo = new THREE.CylinderGeometry(0.08, 0.16, 1.85, 7);
+    const sLeafGeo = new THREE.DodecahedronGeometry(0.45, 0);
+    const goldLeafMat = new THREE.MeshStandardMaterial({
+      color: 0xffd07a,
+      emissive: 0xd9872b,
+      emissiveIntensity: 0.95,
+      roughness: 0.45,
+    });
+    this.geometries.push(sTrunkGeo, sLeafGeo);
+    this.materials.push(goldLeafMat);
+    const sTrunk = new THREE.Mesh(sTrunkGeo, forestBarkMat);
+    sTrunk.position.y = 0.9;
+    const sLeafA = new THREE.Mesh(sLeafGeo, goldLeafMat);
+    sLeafA.position.set(0, 2.0, 0);
+    sLeafA.scale.set(1.3, 0.95, 1.3);
+    const sLeafB = new THREE.Mesh(sLeafGeo, goldLeafMat);
+    sLeafB.position.set(0.32, 1.68, 0.18);
+    sLeafB.scale.set(0.85, 0.72, 0.85);
+    saplingG.add(sTrunk, sLeafA, sLeafB);
+    saplingG.visible = false;
+    this.purifiedSaplingGroup = saplingG;
+    this.group.add(saplingG);
   }
 
   updateGroundCracks(intensity: number, pulse = 0): void {
@@ -1621,16 +1623,18 @@ export class DarkFantasyWorld {
 
   private buildDeadTrees(deadWoodMat: THREE.Material): void {
     const treePlacements: Array<[number, number, number, number]> = [
-      [-12.5, 11.5, 1.1, 0.3],
-      [13.5, 9.0, 1.0, 2.1],
-      [-16.0, -5.0, 1.25, 1.2],
-      [15.5, -7.5, 1.15, 4.0],
-      [-18.5, -26.0, 1.35, 0.8],
-      [18.8, -26.5, 1.25, 2.9],
-      [-21.0, 4.0, 1.35, 5.1],
-      [22.0, -14.0, 1.25, 1.9],
-      [-11.0, 22.0, 1.1, 3.6],
-      [12.5, 21.0, 1.2, 0.5],
+      [-18.5, 24.0, 1.15, 0.3],
+      [18.5, 22.0, 1.1, 2.1],
+      [-24.0, -4.0, 1.25, 1.2],
+      [23.5, -8.5, 1.2, 4.0],
+      [-28.5, -36.0, 1.35, 0.8],
+      [27.5, -40.5, 1.25, 2.9],
+      [-24.0, -68.0, 1.35, 5.1],
+      [25.0, -76.0, 1.25, 1.9],
+      [-26.5, -98.0, 1.2, 3.6],
+      [26.5, -96.5, 1.25, 0.5],
+      [-34.0, 12.0, 1.3, 2.4],
+      [34.0, 10.0, 1.3, 4.7],
     ];
 
     const trunkCurve = new THREE.CatmullRomCurve3([
@@ -1691,17 +1695,35 @@ export class DarkFantasyWorld {
     }
 
     this.group.add(this.deadTrunkInstanced, this.deadBranchAInstanced, this.deadBranchBInstanced);
-    this.updateTreeMatrices(0, 0);
+    this.updateTreeMatrices(0, 0, 0);
   }
 
-  private updateTreeMatrices(elapsedTime: number, vegetationReaction: number): void {
+  private updateTreeMatrices(
+    elapsedTime: number,
+    vegetationReaction: number,
+    forestBowProgress = 0,
+  ): void {
     const swayAmp = 0.012 + vegetationReaction * 0.095;
     const swayFreq = 1.6 + vegetationReaction * 8.5;
+    const ax = GAME_CONFIG.boss.arenaX;
+    const az = GAME_CONFIG.boss.arenaZ;
 
     for (let i = 0; i < this.forestTrees.length; i++) {
       const t = this.forestTrees[i];
-      const rotZ = t.tiltZ + Math.sin(elapsedTime * swayFreq + t.phase) * swayAmp;
-      const rotX = t.tiltX + Math.cos(elapsedTime * (swayFreq * 0.8) + t.phase) * (swayAmp * 0.6);
+      let rotZ = t.tiltZ + Math.sin(elapsedTime * swayFreq + t.phase) * swayAmp;
+      let rotX = t.tiltX + Math.cos(elapsedTime * (swayFreq * 0.8) + t.phase) * (swayAmp * 0.6);
+
+      if (t.kind === 'forest' && forestBowProgress > 0.005) {
+        const dx = ax - t.x;
+        const dz = az - t.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 1 && dist < 32) {
+          const asym = 0.78 + 0.32 * Math.sin(t.phase * 1.9);
+          const bowAngle = forestBowProgress * 0.24 * asym;
+          rotZ += -(dx / dist) * bowAngle;
+          rotX += (dz / dist) * bowAngle;
+        }
+      }
 
       this._treeObj.position.set(t.x, t.y, t.z);
       this._treeObj.rotation.set(rotX, t.rotY, rotZ);
@@ -1775,12 +1797,12 @@ export class DarkFantasyWorld {
     // 48 perimeter crags + 16 scattered moorland boulders
     const rockSpecs: Array<{ x: number; z: number; sx: number; sy: number; sz: number; rotY: number; collidable: boolean }> = [];
 
-    for (let i = 0; i < 48; i++) {
-      const a = (i / 48) * Math.PI * 2;
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
       const dist = GAME_CONFIG.worldRadius - 1.5 + Math.sin(i * 3.7) * 2.2;
       const x = Math.cos(a) * dist;
       const z = Math.sin(a) * dist;
-      const scale = 2.4 + Math.abs(Math.sin(i * 1.9)) * 2.6;
+      const scale = 2.8 + Math.abs(Math.sin(i * 1.9)) * 3.1;
       rockSpecs.push({
         x,
         z,
@@ -1793,15 +1815,16 @@ export class DarkFantasyWorld {
     }
 
     const innerBoulders: Array<[number, number, number]> = [
-      [-6.8, 12.0, 0.95],
-      [7.4, 10.5, 1.1],
-      [-13.0, -9.0, 1.35],
-      [12.8, -10.0, 1.2],
-      [-16.2, -28.0, 1.3],
-      [16.2, -28.5, 1.25],
-      [0.0, 19.5, 1.4],
-      [-7.2, 18.2, 1.1],
-      [7.8, 17.8, 1.15],
+      [-13.5, 24.0, 1.15],
+      [14.2, 22.5, 1.2],
+      [-16.0, -10.0, 1.35],
+      [15.2, -12.5, 1.2],
+      [-18.5, -44.0, 1.3],
+      [18.2, -48.5, 1.25],
+      [-16.2, -82.0, 1.2],
+      [16.4, -84.0, 1.2],
+      [-10.2, 16.5, 1.05],
+      [10.8, 16.2, 1.1],
     ];
 
     for (const [bx, bz, s] of innerBoulders) {
@@ -1854,15 +1877,15 @@ export class DarkFantasyWorld {
     this.ashSeeds = new Float32Array(ASH_PARTICLE_COUNT);
 
     for (let i = 0; i < ASH_PARTICLE_COUNT; i++) {
-      this.ashPositions[i * 3] = (Math.random() - 0.5) * 48;
-      this.ashPositions[i * 3 + 1] = 0.5 + Math.random() * 12;
-      this.ashPositions[i * 3 + 2] = (Math.random() - 0.5) * 60 - 8;
+      this.ashPositions[i * 3] = (Math.random() - 0.5) * 140;
+      this.ashPositions[i * 3 + 1] = 0.5 + Math.random() * 14;
+      this.ashPositions[i * 3 + 2] = -160 + Math.random() * 305;
       this.ashSeeds[i] = Math.random() * Math.PI * 2;
     }
 
     geo.setAttribute('position', new THREE.BufferAttribute(this.ashPositions, 3));
     const mat = new THREE.PointsMaterial({
-      size: 0.16,
+      size: 0.18,
       map: textures.particleSoft,
       color: 0xd9a87c,
       transparent: true,
@@ -1875,10 +1898,18 @@ export class DarkFantasyWorld {
     this.materials.push(mat);
     this.ashPoints = new THREE.Points(geo, mat);
     this.ashPoints.name = 'DriftingEmbers';
+    this.ashPoints.frustumCulled = false;
     this.group.add(this.ashPoints);
   }
 
-  update(dt: number, elapsedTime: number, vegetationReaction = 0): void {
+  update(
+    dt: number,
+    elapsedTime: number,
+    vegetationReaction = 0,
+    forestBowProgress = 0,
+    drawbridgeLowered = true,
+    eclipseIntensity = 0,
+  ): void {
     // Flicker brazier lights organically without allocating objects
     for (let i = 0; i < this.torches.length; i++) {
       const t = this.torches[i];
@@ -1890,8 +1921,12 @@ export class DarkFantasyWorld {
       t.flameMesh.scale.set(scale, 1.35 + wave * 0.5, scale);
     }
 
-    // Sway surrounding forest trees & camouflaged clearing saplings gently in breeze, and strongly during roar
-    this.updateTreeMatrices(elapsedTime, vegetationReaction);
+    // Animate Cinzavale structures, moat, drawbridge, and Forgotten Path runes
+    this.cityBuilder.update(dt, elapsedTime, drawbridgeLowered, eclipseIntensity);
+    this.forgottenPath.update(elapsedTime);
+
+    // Sway surrounding forest trees & bow clearing perimeter inward during Phase 2 awakening
+    this.updateTreeMatrices(elapsedTime, vegetationReaction, forestBowProgress);
 
     const camoAmp = 0.014 + vegetationReaction * 0.085;
     for (let i = 0; i < this.camoTrees.length; i++) {
@@ -1921,15 +1956,72 @@ export class DarkFantasyWorld {
       let y = this.ashPositions[idx + 1] + dt * (0.45 + (i % 5) * 0.08);
       const z = this.ashPositions[idx + 2] + Math.cos(elapsedTime * 0.5 + seed) * dt * 0.25;
 
-      if (y > 13.5) {
+      if (y > 14.5) {
         y = 0.4;
-        x = (Math.sin(seed * 19.3 + elapsedTime) * 0.5) * 44;
+        x = Math.sin(seed * 19.3 + elapsedTime) * 65;
       }
       this.ashPositions[idx] = x;
       this.ashPositions[idx + 1] = y;
       this.ashPositions[idx + 2] = z;
     }
     posAttr.needsUpdate = true;
+  }
+
+  updateWorldProgression(
+    dt: number,
+    elapsedTime: number,
+    vorgrathDefeated: boolean,
+    eclipseIntensity: number,
+    cityReactionActive = false,
+    playerX = 0,
+    playerZ = 100,
+  ): void {
+    this.updateSanctumState(vorgrathDefeated, elapsedTime);
+
+    if (this.skyMat) {
+      this.skyMat.uniforms.uEclipseAmount.value = eclipseIntensity;
+      this.skyMat.uniforms.uHorizonFissure.value = vorgrathDefeated ? 1.0 : 0.0;
+    }
+
+    if (this.horizonFissureGroup && this.horizonFissureMat) {
+      this.horizonFissureGroup.visible = vorgrathDefeated;
+      if (vorgrathDefeated) {
+        this.horizonFissureMat.opacity = 0.24 + Math.sin(elapsedTime * 2.4) * 0.08;
+      }
+    }
+
+    if (this.purifiedSaplingGroup) {
+      this.purifiedSaplingGroup.visible = vorgrathDefeated;
+      if (vorgrathDefeated) {
+        this.purifiedSaplingGroup.rotation.y = Math.sin(elapsedTime * 0.8) * 0.05;
+      }
+    }
+
+    if (this.groundCrackMat && vorgrathDefeated) {
+      this.groundCrackMat.emissive.setHex(0xd99b42);
+      if (this.groundCrackGroup) {
+        this.groundCrackGroup.visible = true;
+        this.groundCrackMat.opacity = 0.58;
+        this.groundCrackMat.emissiveIntensity = 0.65 + Math.sin(elapsedTime * 2.1) * 0.18;
+      }
+    } else if (this.groundCrackMat && !vorgrathDefeated) {
+      this.groundCrackMat.emissive.setHex(0x8f2214);
+    }
+
+    // Animate hidden crypt stone door sliding down permanently when opened
+    if (this.secretDoorMeshGroup) {
+      const target = this.secretCryptOpened ? 1 : 0;
+      this.secretCryptOpenAnim += (target - this.secretCryptOpenAnim) * Math.min(1, dt * 4.5);
+      this.secretDoorMeshGroup.position.y = this.secretDoorBaseY - this.secretCryptOpenAnim * 3.35;
+      this.secretDoorMeshGroup.visible = this.secretCryptOpenAnim < 0.98;
+    }
+
+    if (this.cityBellManualTimer > 0) {
+      this.cityBellManualTimer = Math.max(0, this.cityBellManualTimer - dt);
+    }
+
+    const watchNorth = cityReactionActive || vorgrathDefeated || eclipseIntensity > 0.55;
+    this.cityNpcs.update(dt, elapsedTime, playerX, playerZ, watchNorth);
   }
 
   dispose(): void {
@@ -1939,5 +2031,22 @@ export class DarkFantasyWorld {
     for (const mat of this.materials) {
       mat.dispose();
     }
+    const disposeChildResources = (root: THREE.Object3D) => {
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry && typeof mesh.geometry.dispose === 'function') {
+          mesh.geometry.dispose();
+        }
+        const m = mesh.material;
+        if (Array.isArray(m)) {
+          for (const mat of m) mat.dispose();
+        } else if (m && typeof m.dispose === 'function') {
+          m.dispose();
+        }
+      });
+    };
+    disposeChildResources(this.cityBuilder.group);
+    disposeChildResources(this.cityNpcs.group);
+    disposeChildResources(this.forgottenPath.group);
   }
 }

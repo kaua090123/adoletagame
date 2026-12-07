@@ -100,7 +100,13 @@ export interface InputCallbacks {
   onJump?: () => void;
   onLightAttack?: () => void;
   onHeavyAttack?: () => void;
+  onSpecialSkill?: () => void;
   onInteract?: () => void;
+  onUseHealFlask?: () => void;
+  onToggleInventory?: () => void;
+  onSelectWeapon?: (slot: 1 | 2) => void;
+  onSwapWeapon?: () => void;
+  onSkipCutscene?: () => void;
   onToggleMute?: () => void;
   onUserGesture?: () => void;
 }
@@ -218,6 +224,14 @@ export class InputManager {
       return;
     }
 
+    if (this.activeMode === 'playing' && this.cutsceneLocked) {
+      if ((event.code === 'Space' || event.code === 'Enter') && !event.repeat) {
+        event.preventDefault();
+        this.callbacks.onSkipCutscene?.();
+      }
+      return;
+    }
+
     if (this.activeMode !== 'playing' || this.cutsceneLocked) return;
 
     if (event.code === 'KeyR' && !event.repeat) {
@@ -252,8 +266,39 @@ export class InputManager {
       return;
     }
 
+    if (event.code === 'KeyV' && !event.repeat) {
+      this.callbacks.onSpecialSkill?.();
+      return;
+    }
+
+    if ((event.code === 'KeyI' || event.code === 'Tab') && !event.repeat) {
+      event.preventDefault();
+      this.callbacks.onToggleInventory?.();
+      return;
+    }
+
+    if (event.code === 'Digit1' && !event.repeat) {
+      this.callbacks.onSelectWeapon?.(1);
+      return;
+    }
+
+    if (event.code === 'Digit2' && !event.repeat) {
+      this.callbacks.onSelectWeapon?.(2);
+      return;
+    }
+
+    if (event.code === 'KeyX' && !event.repeat) {
+      this.callbacks.onSwapWeapon?.();
+      return;
+    }
+
     if (event.code === 'KeyE' && !event.repeat) {
       this.callbacks.onInteract?.();
+      return;
+    }
+
+    if (event.code === 'KeyH' && !event.repeat) {
+      this.callbacks.onUseHealFlask?.();
       return;
     }
 

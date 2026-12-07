@@ -54,26 +54,26 @@ describe('ECLIPSE — Vorgrath Cutscene Trigger, Normal Pre-Cutscene Tree & Aren
     const ctrl = new VorgrathCutsceneController();
     expect(ctrl.currentStage).toBe('idle');
 
-    // Far away at spawn plaza (0, 10) -> should NOT trigger
-    expect(ctrl.tryTrigger(0, 10)).toBe(false);
+    // Far away at Cinzavale spawn plaza (0, 118) -> should NOT trigger
+    expect(ctrl.tryTrigger(0, 118)).toBe(false);
     expect(ctrl.currentStage).toBe('idle');
 
-    // Just outside triggerRadius (z = -10, dist = 16 > 14) -> should NOT trigger
-    expect(ctrl.tryTrigger(0, -10)).toBe(false);
+    // Just outside triggerRadius (z = -110, dist = 24 > 17) -> should NOT trigger
+    expect(ctrl.tryTrigger(0, -110)).toBe(false);
     expect(ctrl.currentStage).toBe('idle');
 
-    // Inside clearing entrance (z = -13, dist = 13 <= 14) -> triggers Cena 1!
+    // Inside clearing entrance (z = -120, dist = 14 <= 17) -> triggers Cena 1!
     const savedCam = {
-      position: { x: 0, y: 3.1, z: -7.2 },
-      lookAt: { x: 0, y: 1.9, z: -13 },
+      position: { x: 0, y: 3.1, z: -114.2 },
+      lookAt: { x: 0, y: 1.9, z: -120 },
       fov: 54,
     };
-    expect(ctrl.tryTrigger(0, -13, savedCam)).toBe(true);
+    expect(ctrl.tryTrigger(0, -120, savedCam)).toBe(true);
     expect(ctrl.currentStage).toBe('forest_silence');
     expect(ctrl.triggered).toBe(true);
 
     // Calling tryTrigger again never restarts or duplicates
-    expect(ctrl.tryTrigger(0, -20)).toBe(false);
+    expect(ctrl.tryTrigger(0, -128)).toBe(false);
   });
 
   it('keeps the small clearing tree 100% normal pre-cutscene, transforms it in Cena 2, and tethers it to Vorgrath', () => {
@@ -103,7 +103,7 @@ describe('ECLIPSE — Vorgrath Cutscene Trigger, Normal Pre-Cutscene Tree & Aren
 
     // Cena 2 ('sapling_awakens'): bark splits, red eyes ignite, branch-arms grow, giant remains buried
     const ctrl = new VorgrathCutsceneController();
-    ctrl.tryTrigger(0, -13);
+    ctrl.tryTrigger(0, -120);
     let sawSaplingTransform = false;
     for (let i = 0; i < 200; i++) {
       const { frame } = ctrl.update(0.04);
@@ -138,11 +138,11 @@ describe('ECLIPSE — Vorgrath Cutscene Trigger, Normal Pre-Cutscene Tree & Aren
   it('executes all cutscene stages including arena_closure, slow-motion title card, and restores camera', () => {
     const ctrl = new VorgrathCutsceneController();
     const savedCam = {
-      position: { x: 0.4, y: 3.4, z: -7.5 },
-      lookAt: { x: 0, y: 2.1, z: -13.0 },
+      position: { x: 0.4, y: 3.4, z: -114.5 },
+      lookAt: { x: 0, y: 2.1, z: -120.0 },
       fov: 54,
     };
-    ctrl.tryTrigger(0, -13.0, savedCam);
+    ctrl.tryTrigger(0, -120.0, savedCam);
 
     const visitedStages: CutsceneStage[] = [ctrl.currentStage];
     let roarEvents = 0;
@@ -203,6 +203,7 @@ describe('ECLIPSE — Vorgrath Cutscene Trigger, Normal Pre-Cutscene Tree & Aren
 
     expect(visitedStages).toEqual([
       'forest_silence',
+      'forest_trees_bow',
       'sapling_awakens',
       'ground_rupture',
       'giant_reveal',
@@ -227,7 +228,7 @@ describe('ECLIPSE — Vorgrath Cutscene Trigger, Normal Pre-Cutscene Tree & Aren
     expect(sawSlowMoTitleCard).toBe(true);
 
     // Returned camera matches preserved gameplay camera pose
-    const restoredCam = ctrl.computeCutsceneCamera({ x: 0, y: 0.6, z: -13 }, 0.6);
+    const restoredCam = ctrl.computeCutsceneCamera({ x: 0, y: 0.6, z: -120 }, 0.6);
     expect(restoredCam.position.x).toBeCloseTo(savedCam.position.x, 4);
     expect(restoredCam.position.y).toBeCloseTo(savedCam.position.y, 4);
     expect(restoredCam.position.z).toBeCloseTo(savedCam.position.z, 4);
@@ -237,17 +238,17 @@ describe('ECLIPSE — Vorgrath Cutscene Trigger, Normal Pre-Cutscene Tree & Aren
   it('physically closes clearing exits with fallen tree obstacles during fight and reopens upon defeat', () => {
     const world = new DarkFantasyWorld(createMockTextures());
 
-    // Before barricade lands: south corridor around (0, -10.8) is passable
+    // Before barricade lands: south corridor around (0, -113.6) is passable
     world.updateBarricades(0, false, false);
     const beforeCount = world.getActiveObstacles().length;
-    const passSouthBefore = resolveCircleObstacles(0, -10.8, 0.45, world.getActiveObstacles());
-    expect(passSouthBefore.z).toBeCloseTo(-10.8, 3);
+    const passSouthBefore = resolveCircleObstacles(0, -113.6, 0.45, world.getActiveObstacles());
+    expect(passSouthBefore.z).toBeCloseTo(-113.6, 3);
 
     // After barricade lands: 12 barricade box obstacles physically block south, north & flank exits
     world.updateBarricades(1, true, false);
     expect(world.getActiveObstacles().length).toBe(beforeCount + world.barricadeObstacles.length);
-    const blockedSouth = resolveCircleObstacles(0, -10.8, 0.45, world.getActiveObstacles());
-    expect(blockedSouth.z).not.toBeCloseTo(-10.8, 1);
+    const blockedSouth = resolveCircleObstacles(0, -113.6, 0.45, world.getActiveObstacles());
+    expect(blockedSouth.z).not.toBeCloseTo(-113.6, 1);
 
     // After boss defeat: barricades open again
     world.updateBarricades(1, true, true);
@@ -257,13 +258,13 @@ describe('ECLIPSE — Vorgrath Cutscene Trigger, Normal Pre-Cutscene Tree & Aren
 
   it('prevents cutscene duplication on death/respawn unless explicit full reset is requested', () => {
     const ctrl = new VorgrathCutsceneController();
-    ctrl.tryTrigger(0, -13);
+    ctrl.tryTrigger(0, -120);
     expect(ctrl.triggered).toBe(true);
 
     // Respawn after death during boss encounter -> jump directly to combat_active
     ctrl.resetForRespawn(false);
     expect(ctrl.currentStage).toBe('combat_active');
-    expect(ctrl.tryTrigger(0, -13)).toBe(false);
+    expect(ctrl.tryTrigger(0, -120)).toBe(false);
 
     // Explicit full reset -> allows fresh playthrough
     ctrl.resetForRespawn(true);
@@ -303,13 +304,13 @@ describe('ECLIPSE — Vorgrath AI 3 Phases, 11 Attacks & Fair Dodge Windows', ()
     ai.activateCombat();
 
     for (const atk of ALL_BOSS_ATTACKS) {
-      ai.forceAttack(atk, 0, -20);
+      ai.forceAttack(atk, 0, -128);
       expect(ai.state).toBe('telegraph');
       expect(ai.currentAttack).toBe(atk);
 
       let sawExecute = false;
       for (let i = 0; i < 90; i++) {
-        const ev = ai.update(0.05, 0, -20, []);
+        const ev = ai.update(0.05, 0, -128, []);
         if (ev.attackExecuted === atk) sawExecute = true;
       }
       expect(sawExecute).toBe(true);
@@ -317,15 +318,15 @@ describe('ECLIPSE — Vorgrath AI 3 Phases, 11 Attacks & Fair Dodge Windows', ()
 
     // Specifically verify colossal_sweep does NOT track player behind Vorgrath during execute
     ai.x = 0;
-    ai.z = -26;
-    ai.forceAttack('colossal_sweep', 0, -21); // Facing south (+Z)
+    ai.z = -134;
+    ai.forceAttack('colossal_sweep', 0, -129); // Facing south (+Z)
     for (let i = 0; i < 40; i++) {
-      ai.update(0.05, 0, -21, []);
+      ai.update(0.05, 0, -129, []);
       if (ai.state === 'execute') break;
     }
     expect(ai.state).toBe('execute');
-    // Player runs behind Vorgrath (north at z = -30) -> sweep must miss!
-    const behindHit = ai.checkPlayerHits(0, -30, 0.45, false);
+    // Player runs behind Vorgrath (north at z = -138) -> sweep must miss!
+    const behindHit = ai.checkPlayerHits(0, -138, 0.45, false);
     expect(behindHit).toBeNull();
   });
 });
@@ -416,16 +417,16 @@ describe('ECLIPSE — Warrior Sword-In-Hand Rules, 3-Hit Combo & Dodge I-Frames'
 
     // Windup phase (too early to hit)
     combat.update(0.04, false, false, true);
-    expect(combat.consumeActiveAttackHit(0, -22, Math.PI, 0, -26, 2.25).hit).toBe(false);
+    expect(combat.consumeActiveAttackHit(0, -130, Math.PI, 0, -134, 2.25).hit).toBe(false);
 
-    // Active strike phase facing north (-Z => yaw = Math.PI) toward boss at (0, -26)
+    // Active strike phase facing north (-Z => yaw = Math.PI) toward boss at (0, -134)
     combat.update(0.12, false, false, true);
-    const hit = combat.consumeActiveAttackHit(0, -22.2, Math.PI, 0, -26, 2.25);
+    const hit = combat.consumeActiveAttackHit(0, -130.2, Math.PI, 0, -134, 2.25);
     expect(hit.hit).toBe(true);
     expect(hit.damage).toBe(GAME_CONFIG.player.lightAttackDamage);
 
     // Same swing cannot double-hit
-    expect(combat.consumeActiveAttackHit(0, -22.2, Math.PI, 0, -26, 2.25).hit).toBe(false);
+    expect(combat.consumeActiveAttackHit(0, -130.2, Math.PI, 0, -134, 2.25).hit).toBe(false);
   });
 
   it('uses reduced sword damages (19/28/39), 115 max stamina, and blocks exhausted actions', () => {
@@ -506,9 +507,9 @@ describe('ECLIPSE — Warrior Sword-In-Hand Rules, 3-Hit Combo & Dodge I-Frames'
     warrior.dispose();
   });
 
-  it('keeps the forest clearing around (0, -26) flat for clean emergence and combat', () => {
-    const centerH = terrainHeightAt(0, -26);
-    const rimH = terrainHeightAt(5, -26);
+  it('keeps the forest clearing around (0, -134) flat for clean emergence and combat', () => {
+    const centerH = terrainHeightAt(0, -134);
+    const rimH = terrainHeightAt(5, -134);
     expect(Math.abs(centerH - rimH)).toBeLessThan(0.2);
   });
 });
@@ -519,10 +520,10 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
     ai.reset(false);
     ai.activateCombat();
     ai.x = 0;
-    ai.z = -26;
+    ai.z = -134;
 
     // Force boulder_throw in Phase 1 with player moving laterally
-    ai.forceAttack('boulder_throw', 0, -14);
+    ai.forceAttack('boulder_throw', 0, -122);
     let sawExtract = false;
     let sawThrow = false;
     let impactInfo: { x: number; y: number; z: number } | null = null;
@@ -534,7 +535,7 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
     for (let i = 0; i < 120; i++) {
       // Simulate player running right (+X) before throw, then abruptly dodging north (-Z) AFTER throw
       const px = i < 40 ? i * 0.1 : 6.5;
-      const pz = i < 40 ? -14 : -22;
+      const pz = i < 40 ? -122 : -130;
       const ev = ai.update(0.05, px, pz, []);
       if (ev.boulderExtracted) sawExtract = true;
       if (ev.boulderThrown) {
@@ -570,15 +571,15 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
 
     // Verify obstacle collision interrupts flight early
     ai.activateCombat();
-    ai.forceAttack('boulder_throw', 0, -14);
+    ai.forceAttack('boulder_throw', 0, -122);
     const blockingStone = [
-      { kind: 'circle' as const, id: 'test-pillar', x: 0, z: -20.5, radius: 1.4 },
+      { kind: 'circle' as const, id: 'test-pillar', x: 0, z: -128.5, radius: 1.4 },
     ];
     let hitObstacleImpact = false;
     for (let i = 0; i < 120; i++) {
-      const ev = ai.update(0.05, 0, -14, blockingStone);
+      const ev = ai.update(0.05, 0, -122, blockingStone);
       if (ev.boulderImpacted) {
-        hitObstacleImpact = ev.boulderImpacted.z < -17.5;
+        hitObstacleImpact = ev.boulderImpacted.z < -125.5;
         break;
       }
     }
@@ -588,7 +589,7 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
     const boulderRef = ai.boulder;
     ai.applyDamage(ai.maxHp * 0.72);
     ai.activateCombat();
-    ai.forceAttack('boulder_throw', 4, -15);
+    ai.forceAttack('boulder_throw', 4, -123);
     expect(ai.boulder).toBe(boulderRef);
     expect(ai.boulder.stage).toBe('extracting');
   });
@@ -603,10 +604,10 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
 
     const signatures = new Set<string>();
     for (const atk of ALL_BOSS_ATTACKS) {
-      ai.forceAttack(atk, 0, -18);
+      ai.forceAttack(atk, 0, -126);
       // Sample mid-execute pose
       for (let i = 0; i < 40; i++) {
-        ai.update(0.045, 0, -18, []);
+        ai.update(0.045, 0, -126, []);
         if (ai.state === 'execute') {
           vorgrath.syncFromAI(ai, 0, 3.0 + i * 0.045, 0.045);
           if (ai.executeProgress >= 0.42) break;
@@ -637,7 +638,7 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
     expect(killRes.killed).toBe(true);
     expect(ai.state).toBe('defeated');
     for (let i = 0; i < 45; i++) {
-      ai.update(0.05, 0, -18, []);
+      ai.update(0.05, 0, -126, []);
       vorgrath.syncFromAI(ai, 0, 10 + i * 0.05, 0.05);
     }
     expect(vorgrath.root.visible).toBe(true);
@@ -678,12 +679,12 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
 
   it('updates Sanctum state before vs after Vorgrath defeat and executes Post-Vorgrath Ending Cutscene & Demo Ending Screen', () => {
     const world = new DarkFantasyWorld(createMockTextures());
-    const preInfo = world.getSanctumInteractionInfo(0, -52.5, false);
+    const preInfo = world.getSanctumInteractionInfo(0, -180.5, false);
     expect(preInfo.inRange).toBe(true);
     expect(preInfo.statusLabel).toContain('SELADO');
 
     world.updateSanctumState(true, 1.5);
-    const postInfo = world.getSanctumInteractionInfo(0, -52.5, true);
+    const postInfo = world.getSanctumInteractionInfo(0, -180.5, true);
     expect(postInfo.inRange).toBe(true);
     expect(postInfo.statusLabel).toContain('DESPERTADO');
     expect(postInfo.body).toContain('não definidas');
@@ -693,12 +694,12 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
     const vistas = new BiomeShowcaseVistas(createMockTextures());
     const vorgrath = new VorgrathModel(createMockTextures());
     const savedCam = {
-      position: { x: 0, y: 3.4, z: -15 },
-      lookAt: { x: 0, y: 1.8, z: -23 },
+      position: { x: 0, y: 3.4, z: -123 },
+      lookAt: { x: 0, y: 1.8, z: -131 },
       fov: 54,
     };
     expect(
-      postCut.start(savedCam, { x: 0, y: 0.6, z: -26 }, { x: 0, y: 0.6, z: -19 }),
+      postCut.start(savedCam, { x: 0, y: 0.6, z: -134 }, { x: 0, y: 0.6, z: -127 }),
     ).toBe(true);
 
     const visited: PostVictoryStage[] = [postCut.currentStage];
@@ -710,7 +711,7 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
     let sawFourDistinctSouls = false;
     let fadeAtBlackoutEnd = 1;
 
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 900; i++) {
       const { frame, events } = postCut.update(0.05);
       vistas.sync(frame, i * 0.05, 0.05);
       vorgrath.applyPostVictoryCrackGlow(frame.vorgrathCrackGlow);
@@ -750,11 +751,14 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
 
     expect(visited).toEqual([
       'vorgrath_fall',
+      'post_battle_silence',
       'soul_birth',
       'biome_volcanic',
       'biome_frozen',
       'biome_swamp',
       'biome_abyss',
+      'city_reaction',
+      'last_revelation',
       'blackout_silence',
       'ending_screen',
     ]);
@@ -789,7 +793,7 @@ describe('ECLIPSE — Boulder Throw, Unique Boss Animations, Guardians, Sanctum 
     expect(postCut.getFrameState().controlsLocked).toBe(false);
 
     postCut.reset();
-    expect(postCut.start(savedCam, { x: 0, y: 0.6, z: -26 }, { x: 0, y: 0.6, z: -19 })).toBe(true);
+    expect(postCut.start(savedCam, { x: 0, y: 0.6, z: -134 }, { x: 0, y: 0.6, z: -127 })).toBe(true);
     expect(postCut.currentStage).toBe('vorgrath_fall');
 
     vistas.dispose();

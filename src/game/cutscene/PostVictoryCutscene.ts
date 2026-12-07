@@ -1,4 +1,5 @@
 import { GAME_CONFIG } from '../config';
+import type { EndingVariant } from '../campaign/CampaignState';
 import { clampNumber, lerpNumber, smoothstep, terrainHeightAt, type Vec3 } from '../math';
 import type { CutsceneCameraPose } from './VorgrathCutscene';
 
@@ -7,11 +8,14 @@ export type BiomeShowcaseId = 'volcanic' | 'frozen' | 'swamp' | 'abyss';
 export type PostVictoryStage =
   | 'idle'
   | 'vorgrath_fall'
+  | 'post_battle_silence'
   | 'soul_birth'
   | 'biome_volcanic'
   | 'biome_frozen'
   | 'biome_swamp'
   | 'biome_abyss'
+  | 'city_reaction'
+  | 'last_revelation'
   | 'blackout_silence'
   | 'ending_screen'
   | 'completed';
@@ -19,11 +23,14 @@ export type PostVictoryStage =
 export const POST_VICTORY_STAGE_ORDER: readonly PostVictoryStage[] = [
   'idle',
   'vorgrath_fall',
+  'post_battle_silence',
   'soul_birth',
   'biome_volcanic',
   'biome_frozen',
   'biome_swamp',
   'biome_abyss',
+  'city_reaction',
+  'last_revelation',
   'blackout_silence',
   'ending_screen',
   'completed',
@@ -33,13 +40,16 @@ export const POST_VICTORY_STAGE_DURATIONS: Record<
   Exclude<PostVictoryStage, 'idle' | 'ending_screen' | 'completed'>,
   number
 > = {
-  vorgrath_fall: 2.6,
-  soul_birth: 3.4,
+  vorgrath_fall: 2.9,
+  post_battle_silence: 3.1,
+  soul_birth: 3.6,
   biome_volcanic: 3.4,
   biome_frozen: 3.4,
   biome_swamp: 3.4,
   biome_abyss: 4.1,
-  blackout_silence: 1.45,
+  city_reaction: 4.4,
+  last_revelation: 7.2,
+  blackout_silence: 1.55,
 };
 
 export interface BiomeShowcaseAnchor {
@@ -61,7 +71,7 @@ export const BIOME_SHOWCASE_ANCHORS: readonly BiomeShowcaseAnchor[] = [
     name: 'TERRAS VULCÂNICAS',
     subtitle: 'FORJA DAS CORRENTES DE OBSIDIANA',
     caption: 'Um selo ardente desperta sob cinzas e ferro acorrentado',
-    position: { x: -102, y: 0, z: -24 },
+    position: { x: -290, y: 0, z: -90 },
     soulColorHex: 0xff6d2b,
     fogHex: 0x24110c,
     fogDensity: 0.0135,
@@ -72,7 +82,7 @@ export const BIOME_SHOWCASE_ANCHORS: readonly BiomeShowcaseAnchor[] = [
     name: 'REINO CONGELADO',
     subtitle: 'CIDADELA DA GEADA ETERNA',
     caption: 'Entre agulhas de gelo e nevasca, algo ancestral abre os olhos',
-    position: { x: 102, y: 0, z: -24 },
+    position: { x: 290, y: 0, z: -90 },
     soulColorHex: 0x5ee7ff,
     fogHex: 0x101c28,
     fogDensity: 0.0155,
@@ -83,7 +93,7 @@ export const BIOME_SHOWCASE_ANCHORS: readonly BiomeShowcaseAnchor[] = [
     name: 'PÂNTANO CORROMPIDO',
     subtitle: 'BREJO DOS MANGUES SUBMERSOS',
     caption: 'Raízes e esporos se agitam sob o templo afogado na lama',
-    position: { x: -68, y: 0, z: -92 },
+    position: { x: -220, y: 0, z: -250 },
     soulColorHex: 0x72e354,
     fogHex: 0x0f1b13,
     fogDensity: 0.0175,
@@ -94,7 +104,7 @@ export const BIOME_SHOWCASE_ANCHORS: readonly BiomeShowcaseAnchor[] = [
     name: 'ABISMO SOMBRIO',
     subtitle: 'LIMIAR DO ECLIPSE PROFUNDO',
     caption: 'O portal do abismo estremece diante de uma presença velada',
-    position: { x: 0, y: 0, z: -122 },
+    position: { x: 0, y: 0, z: -310 },
     soulColorHex: 0xc074ff,
     fogHex: 0x090712,
     fogDensity: 0.0145,
@@ -121,9 +131,21 @@ export interface PantheonCardState {
   caption: string;
 }
 
+export interface RevelationSubtitleState {
+  visible: boolean;
+  speaker: string;
+  text: string;
+  opacity: number;
+}
+
 export interface EndingRevealState {
   visible: boolean;
   elapsed: number;
+  variant: EndingVariant;
+  variantTitle: string;
+  variantBadge: string;
+  narrative1: string;
+  narrative2: string;
   emblemOpacity: number;
   titleOpacity: number;
   demoTagOpacity: number;
@@ -149,24 +171,31 @@ export interface PostVictoryFrameState {
   isPlaying: boolean;
   isEndingScreen: boolean;
   controlsLocked: boolean;
+  canSkip: boolean;
   letterboxAmount: number;
   mistDensityBoost: number;
   vorgrathSealGlow: number;
   vorgrathCrackGlow: number;
+  silenceWispIntensity: number;
+  cityReactionActive: boolean;
   blackoutOpacity: number;
   audioMasterFade: number;
   souls: readonly BossSoulFrame[];
   biomeAtmosphere: BiomeAtmosphereState;
   pantheonCard: PantheonCardState;
+  revelationSubtitle: RevelationSubtitleState;
   endingReveal: EndingRevealState;
 }
 
 export interface PostVictoryEvents {
   enteredStage: PostVictoryStage | null;
   vorgrathFell: boolean;
+  silenceStarted: boolean;
   soulEmergedIndex: number | null;
   biomeCue: BiomeShowcaseId | null;
   abyssClimax: boolean;
+  cityBellCue: boolean;
+  revelationCue: boolean;
   cutToBlack: boolean;
   enteredEndingScreen: boolean;
   finished: boolean;
@@ -182,9 +211,21 @@ const EMPTY_PANTHEON_CARD: PantheonCardState = {
   caption: '',
 };
 
+const EMPTY_REVELATION_SUBTITLE: RevelationSubtitleState = {
+  visible: false,
+  speaker: '',
+  text: '',
+  opacity: 0,
+};
+
 const HIDDEN_ENDING_REVEAL: EndingRevealState = {
   visible: false,
   elapsed: 0,
+  variant: 'queda',
+  variantTitle: 'FINAL I — A QUEDA',
+  variantBadge: 'O Primeiro Deus Caiu',
+  narrative1: 'Vorgrath caiu. Mas a morte de um deus não trouxe a paz.',
+  narrative2: 'Além das fronteiras conhecidas, outras forças despertam.',
   emblemOpacity: 0,
   titleOpacity: 0,
   demoTagOpacity: 0,
@@ -194,6 +235,40 @@ const HIDDEN_ENDING_REVEAL: EndingRevealState = {
   thankYouOpacity: 0,
   actionsOpacity: 0,
 };
+
+function getEndingVariantCopy(variant: EndingVariant): {
+  variantTitle: string;
+  variantBadge: string;
+  narrative1: string;
+  narrative2: string;
+} {
+  if (variant === 'eclipse') {
+    return {
+      variantTitle: 'FINAL III — SOB O SOL NEGRO',
+      variantBadge: 'Segredos & Eclipse Decifrados',
+      narrative1:
+        'Vorgrath tombou sob a coroa rubra, e os selos secretos revelaram a cicatriz antiga do Panteão.',
+      narrative2:
+        'Você contemplou o Eclipse Total e arrancou segredos proibidos; o próximo guardião já conhece seu nome.',
+    };
+  }
+  if (variant === 'ecos') {
+    return {
+      variantTitle: 'FINAL II — A VIGÍLIA DOS ECOS',
+      variantBadge: 'Ecos & Memórias Preservadas',
+      narrative1:
+        'Vorgrath caiu, mas os ecos da floresta e o testemunho de Cinzavale permanecem vivos na sua lâmina.',
+      narrative2:
+        'Cada ruína decifrada ecoa além da fenda no horizonte — outras forças antigas aguardam seu avanço.',
+    };
+  }
+  return {
+    variantTitle: 'FINAL I — A QUEDA DO GUARDIÃO',
+    variantBadge: 'Capítulo I Concluído',
+    narrative1: 'Vorgrath caiu. Mas a morte de um deus não trouxe a paz.',
+    narrative2: 'Além das fronteiras conhecidas, outras forças despertam.',
+  };
+}
 
 function bezierPoint(p0: Vec3, p1: Vec3, p2: Vec3, t: number): Vec3 {
   const u = 1 - t;
@@ -205,22 +280,25 @@ function bezierPoint(p0: Vec3, p1: Vec3, p2: Vec3, t: number): Vec3 {
 }
 
 /**
- * Deterministic state machine for the Post-Vorgrath Ending Cutscene & Monumental Demo Ending Screen:
- * 1. Vorgrath's Fall (body grounded on clearing floor, cracks glowing)
- * 2. Birth of 4 Boss Souls erupting from Vorgrath's body and splitting skyward
- * 3. Biome Journey across Volcanic Lands, Frozen Kingdom, Corrupted Swamp, Dark Abyss
- *    (structures shake & reveal strictly veiled silhouettes / eyes / chains — never full models)
- * 4. Hard Cut to Black & Silence
- * 5. Staggered Demo Ending Screen culminating in "OBRIGADO POR JOGAR!"
+ * Deterministic multi-phase cinematic controller for Post-Vorgrath Finale:
+ * 1. Vorgrath's Fall (weighted crash onto clearing floor)
+ * 2. Silence after Battle (moonlit contemplation, rising wisps)
+ * 3. Birth of 4 Boss Souls erupting skyward along divergent arcs
+ * 4. Distant Biome Omens (Volcanic, Frozen, Swamp, Dark Abyss veiled silhouettes)
+ * 5. World Reaction in Cidade de Cinzavale (bell tolls, citizens & wanderer gaze north)
+ * 6. Last Revelation back in the clearing ("Um guardião caiu. Os outros sentiram.")
+ * 7. Blackout & Silence -> Monumental Demo Ending Screen
  */
 export class PostVictoryCutsceneController {
   private stage: PostVictoryStage = 'idle';
   private stageElapsed = 0;
   private endingElapsed = 0;
+  private endingVariant: EndingVariant = 'queda';
+  private skippable = false;
 
   private savedCamera: CutsceneCameraPose = {
-    position: { x: 0, y: 3.5, z: -14 },
-    lookAt: { x: 0, y: 1.8, z: -22 },
+    position: { x: 0, y: 3.5, z: GAME_CONFIG.boss.arenaZ + 12 },
+    lookAt: { x: 0, y: 1.8, z: GAME_CONFIG.boss.arenaZ + 4 },
     fov: GAME_CONFIG.camera.fov,
   };
   private bossPos: Vec3 = {
@@ -230,14 +308,17 @@ export class PostVictoryCutsceneController {
   };
   private playerPos: Vec3 = {
     x: 0,
-    y: terrainHeightAt(0, -18),
-    z: -18,
+    y: terrainHeightAt(0, GAME_CONFIG.boss.arenaZ + 10),
+    z: GAME_CONFIG.boss.arenaZ + 10,
   };
 
   private fallCueFired = false;
+  private silenceCueFired = false;
   private emergedSoulCount = 0;
   private biomeCueFired = new Set<BiomeShowcaseId>();
   private abyssClimaxFired = false;
+  private cityBellCueFired = false;
+  private revelationCueFired = false;
 
   get currentStage(): PostVictoryStage {
     return this.stage;
@@ -251,10 +332,15 @@ export class PostVictoryCutsceneController {
     return this.stage === 'ending_screen';
   }
 
+  setEndingVariant(variant: EndingVariant): void {
+    this.endingVariant = variant;
+  }
+
   start(
     savedCamera: CutsceneCameraPose,
     bossPos: Vec3,
     playerPos: Vec3,
+    options?: { endingVariant?: EndingVariant; allowSkip?: boolean },
   ): boolean {
     if (this.isPlaying) return false;
     this.savedCamera = {
@@ -264,13 +350,30 @@ export class PostVictoryCutsceneController {
     };
     this.bossPos = { ...bossPos };
     this.playerPos = { ...playerPos };
+    this.endingVariant = options?.endingVariant ?? 'queda';
+    this.skippable = options?.allowSkip ?? false;
     this.stage = 'vorgrath_fall';
     this.stageElapsed = 0;
     this.endingElapsed = 0;
     this.fallCueFired = false;
+    this.silenceCueFired = false;
     this.emergedSoulCount = 0;
     this.biomeCueFired.clear();
     this.abyssClimaxFired = false;
+    this.cityBellCueFired = false;
+    this.revelationCueFired = false;
+    return true;
+  }
+
+  /**
+   * Skips directly to the monumental ending screen cleanly when replaying or already unlocked.
+   */
+  skipToEndingScreen(force = false): boolean {
+    if (!this.isPlaying || this.stage === 'ending_screen') return false;
+    if (!force && !this.skippable) return false;
+    this.stage = 'ending_screen';
+    this.stageElapsed = 0;
+    this.endingElapsed = 0;
     return true;
   }
 
@@ -290,9 +393,13 @@ export class PostVictoryCutsceneController {
     this.stageElapsed = 0;
     this.endingElapsed = 0;
     this.fallCueFired = false;
+    this.silenceCueFired = false;
     this.emergedSoulCount = 0;
     this.biomeCueFired.clear();
     this.abyssClimaxFired = false;
+    this.cityBellCueFired = false;
+    this.revelationCueFired = false;
+    this.skippable = false;
   }
 
   update(rawDt: number): {
@@ -302,9 +409,12 @@ export class PostVictoryCutsceneController {
     const dt = Math.max(0, Math.min(rawDt, 0.05));
     let enteredStage: PostVictoryStage | null = null;
     let vorgrathFell = false;
+    let silenceStarted = false;
     let soulEmergedIndex: number | null = null;
     let biomeCue: BiomeShowcaseId | null = null;
     let abyssClimax = false;
+    let cityBellCue = false;
+    let revelationCue = false;
     let cutToBlack = false;
     let enteredEndingScreen = false;
 
@@ -319,15 +429,19 @@ export class PostVictoryCutsceneController {
         vorgrathFell = true;
       }
 
+      if (this.stage === 'post_battle_silence' && !this.silenceCueFired && this.stageElapsed >= 0.1) {
+        this.silenceCueFired = true;
+        silenceStarted = true;
+      }
+
       if (this.stage === 'soul_birth') {
-        const thresholds = [0.22, 0.62, 1.02, 1.42];
-        while (
+        const thresholds = [0.22, 0.64, 1.06, 1.48];
+        if (
           this.emergedSoulCount < thresholds.length &&
           this.stageElapsed >= thresholds[this.emergedSoulCount]
         ) {
           soulEmergedIndex = this.emergedSoulCount;
           this.emergedSoulCount++;
-          break;
         }
       }
 
@@ -361,6 +475,20 @@ export class PostVictoryCutsceneController {
           this.abyssClimaxFired = true;
           abyssClimax = true;
         }
+      } else if (
+        this.stage === 'city_reaction' &&
+        !this.cityBellCueFired &&
+        this.stageElapsed >= 0.45
+      ) {
+        this.cityBellCueFired = true;
+        cityBellCue = true;
+      } else if (
+        this.stage === 'last_revelation' &&
+        !this.revelationCueFired &&
+        this.stageElapsed >= 0.35
+      ) {
+        this.revelationCueFired = true;
+        revelationCue = true;
       }
 
       if (this.stageElapsed >= duration) {
@@ -383,9 +511,12 @@ export class PostVictoryCutsceneController {
       events: {
         enteredStage,
         vorgrathFell,
+        silenceStarted,
         soulEmergedIndex,
         biomeCue,
         abyssClimax,
+        cityBellCue,
+        revelationCue,
         cutToBlack,
         enteredEndingScreen,
         finished: this.stage === 'completed',
@@ -435,7 +566,6 @@ export class PostVictoryCutsceneController {
           const localP = clampNumber((p - spawnStart) / (1 - spawnStart), 0, 1);
           const orbitPhase = localP * Math.PI * 2.6 + i * (Math.PI * 0.5);
           if (localP < 0.58) {
-            // Spiral emergence upward out of Vorgrath's body
             const rise = smoothstep(0, 0.58, localP);
             const radius = lerpNumber(0.5, 3.2, rise);
             position = {
@@ -446,7 +576,6 @@ export class PostVictoryCutsceneController {
             scale = lerpNumber(0.35, 1.05, rise);
             intensity = lerpNumber(0.4, 1.35, rise);
           } else {
-            // Split outward in distinct radial directions toward the 4 biomes
             const splitT = smoothstep(0.58, 1.0, localP);
             const dirX = anchor.position.x - origin.x;
             const dirZ = anchor.position.z - origin.z;
@@ -459,9 +588,9 @@ export class PostVictoryCutsceneController {
               z: origin.z + Math.sin(orbitPhase) * 3.2,
             };
             position = {
-              x: lerpNumber(startSpiral.x, origin.x + nx * 26, splitT),
+              x: lerpNumber(startSpiral.x, origin.x + nx * 28, splitT),
               y: lerpNumber(startSpiral.y, 13.5 + i * 1.1, splitT),
-              z: lerpNumber(startSpiral.z, origin.z + nz * 26, splitT),
+              z: lerpNumber(startSpiral.z, origin.z + nz * 28, splitT),
             };
             scale = 1.08;
             intensity = 1.4;
@@ -498,6 +627,51 @@ export class PostVictoryCutsceneController {
     return souls;
   }
 
+  private buildRevelationSubtitle(tSec: number): RevelationSubtitleState {
+    if (this.stage !== 'last_revelation') return EMPTY_REVELATION_SUBTITLE;
+
+    if (tSec >= 0.3 && tSec < 2.45) {
+      const fadeIn = smoothstep(0.3, 0.6, tSec);
+      const fadeOut = 1 - smoothstep(2.15, 2.45, tSec);
+      return {
+        visible: true,
+        speaker: 'VOZ DO PANTEÃO',
+        text: '“Um guardião caiu. Os outros sentiram.”',
+        opacity: Math.min(fadeIn, fadeOut),
+      };
+    }
+
+    if (tSec >= 2.65 && tSec < 4.95) {
+      const fadeIn = smoothstep(2.65, 2.95, tSec);
+      const fadeOut = 1 - smoothstep(4.65, 4.95, tSec);
+      return {
+        visible: true,
+        speaker: 'VOZ DO PANTEÃO',
+        text: '“A queda de um deus não trouxe a salvação.”',
+        opacity: Math.min(fadeIn, fadeOut),
+      };
+    }
+
+    if (tSec >= 5.15 && tSec < 7.05) {
+      const fadeIn = smoothstep(5.15, 5.45, tSec);
+      const fadeOut = 1 - smoothstep(6.75, 7.05, tSec);
+      let suffix = '“Ela apenas anunciou o próximo.”';
+      if (this.endingVariant === 'eclipse') {
+        suffix = '“Ela apenas anunciou o próximo — e o Sol Negro o vigia.”';
+      } else if (this.endingVariant === 'ecos') {
+        suffix = '“Ela apenas anunciou o próximo. Os ecos guardam seu passo.”';
+      }
+      return {
+        visible: true,
+        speaker: 'VOZ DO PANTEÃO',
+        text: suffix,
+        opacity: Math.min(fadeIn, fadeOut),
+      };
+    }
+
+    return EMPTY_REVELATION_SUBTITLE;
+  }
+
   getFrameState(): PostVictoryFrameState {
     const isPlaying = this.isPlaying;
     const isEndingScreen = this.stage === 'ending_screen';
@@ -519,10 +693,15 @@ export class PostVictoryCutsceneController {
 
     // Crack glow across Vorgrath's defeated body before & during soul birth
     let vorgrathCrackGlow = 0;
+    let silenceWispIntensity = 0;
     if (this.stage === 'vorgrath_fall') {
-      vorgrathCrackGlow = smoothstep(0.22, 0.95, p) * 0.9;
+      vorgrathCrackGlow = smoothstep(0.22, 0.95, p) * 0.45;
+    } else if (this.stage === 'post_battle_silence') {
+      vorgrathCrackGlow = lerpNumber(0.25, 0.85, smoothstep(0.35, 1.0, p));
+      silenceWispIntensity = smoothstep(0.15, 0.95, p);
     } else if (this.stage === 'soul_birth') {
       vorgrathCrackGlow = 1 - smoothstep(0.45, 0.95, p) * 0.75;
+      silenceWispIntensity = 1 - smoothstep(0.2, 0.85, p);
     }
 
     const activeBiome = BIOME_SHOWCASE_ANCHORS.find(
@@ -559,6 +738,16 @@ export class PostVictoryCutsceneController {
         title: activeBiome.subtitle,
         caption: activeBiome.caption,
       };
+    } else if (this.stage === 'city_reaction') {
+      pantheonCard = {
+        visible: true,
+        isVeiled: false,
+        opacity: cardOpacity,
+        kicker: 'SUL DA FLORESTA · O ECO DO REINO',
+        name: GAME_CONFIG.city.name.toUpperCase(),
+        title: 'OS SINOS DE CINZAVALE BADALAM',
+        caption: 'Moradores e vigias erguem o olhar para a fenda que se abre no horizonte norte',
+      };
     }
 
     let reactionPulse = 0;
@@ -593,7 +782,7 @@ export class PostVictoryCutsceneController {
           abyssClimaxFlash: 0,
         };
 
-    // Hard cut to black & smooth audio fade to silence after Abyss climax
+    // Hard cut to black & smooth audio fade to silence after final revelation
     const blackoutOpacity =
       this.stage === 'blackout_silence' || this.stage === 'ending_screen' ? 1 : 0;
     const audioMasterFade =
@@ -607,9 +796,15 @@ export class PostVictoryCutsceneController {
     let endingReveal: EndingRevealState = HIDDEN_ENDING_REVEAL;
     if (isEndingScreen) {
       const e = this.endingElapsed;
+      const copy = getEndingVariantCopy(this.endingVariant);
       endingReveal = {
         visible: true,
         elapsed: e,
+        variant: this.endingVariant,
+        variantTitle: copy.variantTitle,
+        variantBadge: copy.variantBadge,
+        narrative1: copy.narrative1,
+        narrative2: copy.narrative2,
         emblemOpacity: smoothstep(0.15, 0.85, e),
         titleOpacity: smoothstep(0.35, 1.1, e),
         demoTagOpacity: smoothstep(1.15, 1.85, e),
@@ -627,15 +822,20 @@ export class PostVictoryCutsceneController {
       isPlaying,
       isEndingScreen,
       controlsLocked: isPlaying,
+      canSkip: isPlaying && !isEndingScreen && this.skippable,
       letterboxAmount,
-      mistDensityBoost: this.stage === 'soul_birth' ? 0.002 : 0,
+      mistDensityBoost:
+        this.stage === 'soul_birth' || this.stage === 'post_battle_silence' ? 0.0022 : 0,
       vorgrathSealGlow: this.stage === 'completed' ? 1 : 0,
       vorgrathCrackGlow,
+      silenceWispIntensity,
+      cityReactionActive: this.stage === 'city_reaction',
       blackoutOpacity,
       audioMasterFade,
       souls: this.buildSoulFrames(p),
       biomeAtmosphere,
       pantheonCard,
+      revelationSubtitle: this.buildRevelationSubtitle(this.stageElapsed),
       endingReveal,
     };
   }
@@ -664,6 +864,25 @@ export class PostVictoryCutsceneController {
             z: lerpNumber(this.savedCamera.lookAt.z, bz, s),
           },
           fov: lerpNumber(this.savedCamera.fov, 46, s),
+        };
+        break;
+      }
+
+      case 'post_battle_silence': {
+        const orbit = lerpNumber(0.48, 0.96, s);
+        const radius = lerpNumber(9.8, 11.4, s);
+        pose = {
+          position: {
+            x: bx + Math.sin(orbit) * radius,
+            y: by + lerpNumber(2.9, 3.6, s),
+            z: bz + Math.cos(orbit) * radius,
+          },
+          lookAt: {
+            x: lerpNumber(bx, (bx + this.playerPos.x) * 0.5, s * 0.5),
+            y: by + lerpNumber(1.1, 1.45, s),
+            z: lerpNumber(bz, (bz + this.playerPos.z) * 0.5, s * 0.4),
+          },
+          fov: lerpNumber(46, 43, s),
         };
         break;
       }
@@ -760,6 +979,49 @@ export class PostVictoryCutsceneController {
         break;
       }
 
+      case 'city_reaction': {
+        const cx = GAME_CONFIG.city.x;
+        const cz = GAME_CONFIG.city.z;
+        const cy = terrainHeightAt(cx, cz);
+        // Swoop over Cinzavale fountain, bell tower & villagers gazing toward northern horizon fissure
+        pose = {
+          position: {
+            x: lerpNumber(cx + 15.5, cx + 2.0, s),
+            y: cy + lerpNumber(8.2, 5.4, s),
+            z: lerpNumber(cz + 12.0, cz - 12.0, s),
+          },
+          lookAt: {
+            x: lerpNumber(cx, 0, s * 0.65),
+            y: cy + lerpNumber(2.8, 9.5, s),
+            z: lerpNumber(cz - 10.0, GAME_CONFIG.landmark.z - 22, smoothstep(0.35, 1.0, s)),
+          },
+          fov: lerpNumber(50, 54, s),
+        };
+        break;
+      }
+
+      case 'last_revelation': {
+        // Return behind the solitary warrior in the clearing, then slowly tilt toward the northern horizon fissure
+        const px = this.playerPos.x;
+        const py = this.playerPos.y;
+        const pz = this.playerPos.z;
+        const horizonLook = smoothstep(0.36, 0.92, p);
+        pose = {
+          position: {
+            x: lerpNumber(px - 3.2, px + 1.6, s),
+            y: py + lerpNumber(2.3, 3.1, s),
+            z: pz + lerpNumber(5.2, 4.4, s),
+          },
+          lookAt: {
+            x: lerpNumber(bx, 0, horizonLook),
+            y: lerpNumber(py + 1.6, 15.5, horizonLook),
+            z: lerpNumber(bz, GAME_CONFIG.landmark.z - 30, horizonLook),
+          },
+          fov: lerpNumber(44, 49, s),
+        };
+        break;
+      }
+
       default:
         return {
           position: { ...this.savedCamera.position },
@@ -768,7 +1030,13 @@ export class PostVictoryCutsceneController {
         };
     }
 
-    if (this.stage === 'vorgrath_fall' || this.stage === 'soul_birth') {
+    if (
+      this.stage === 'vorgrath_fall' ||
+      this.stage === 'post_battle_silence' ||
+      this.stage === 'soul_birth' ||
+      this.stage === 'city_reaction' ||
+      this.stage === 'last_revelation'
+    ) {
       const groundClear = terrainHeightAt(pose.position.x, pose.position.z) + 0.85;
       if (pose.position.y < groundClear) {
         pose.position.y = groundClear;

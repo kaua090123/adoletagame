@@ -11,9 +11,11 @@ import {
   computeCameraRelativeMoveDirection,
   dampAngle,
   dampNumber,
+  evaluateZoneAtmosphere,
   lerpNumber,
   normalizeAngle,
   resolveCircleObstacles,
+  surfaceHeightAt,
   terrainHeightAt,
 } from '../math';
 import { InputManager } from '../input/InputManager';
@@ -38,12 +40,68 @@ import {
 } from '../player/PlayerIdleInteraction';
 import { BiomeShowcaseVistas } from '../world/BiomeShowcaseVistas';
 import { PlayerCombatState, isAttackState } from '../combat/CombatSystem';
+import { getWeaponSpec, WEAPONS, type WeaponId } from '../combat/Weapons';
+import {
+  createDefaultCampaignState,
+  loadCampaignState,
+  resolveEndingVariant,
+  saveCampaignState,
+  type CampaignSaveState,
+} from '../campaign/CampaignState';
 import { RitualSystem } from '../combat/RitualSystem';
 import { StoneGuardianRenderer } from '../entities/StoneGuardianRenderer';
 import { VorgrathAIController } from '../boss/VorgrathAI';
+import {
+  MysteriousNpcRenderer,
+  buildWandererDialogue,
+  resolveWandererLocation,
+  type WandererDialoguePayload,
+} from '../narrative/MysteriousNpcSystem';
+import {
+  EchoesAndSecretsRenderer,
+  getAllVisibleEchoes,
+  recordPlayerDeathEcho,
+} from '../exploration/EchoesAndSecretsSystem';
+import {
+  ECLIPSE_CYCLE_DURATION,
+  EclipseSpecter,
+  evaluateEclipsePhase,
+} from '../world/EclipseCycleSystem';
+import { type RevelationSubtitleState } from '../cutscene/PostVictoryCutscene';
 import { SoundEngine } from '../audio/SoundEngine';
+import {
+  TRAINING_STEPS,
+  forgeUpgradeArmor,
+  forgeUpgradeEquippedWeapon,
+  craftSacredTonic,
+  getForgeWeaponQuote,
+  purchaseMarketItem,
+  type ForgeUpgradeQuote,
+  type MarketStallId,
+} from '../economy/EconomyAndServicesSystem';
 
 export type PantheonCardSnapshot = PantheonCardState;
+export type CityServiceModalKind = 'forge' | 'market' | 'tavern' | 'notice_board' | 'instructor';
+
+export interface WeaponHudEntry {
+  id: WeaponId;
+  name: string;
+  rarity: string;
+  subtitle: string;
+  description: string;
+  loreQuote: string;
+  unlocked: boolean;
+  equipped: boolean;
+  lightDamage: number;
+  heavyDamage: number;
+  speedScale: number;
+  hasSpecialSkill: boolean;
+  specialSkillName: string;
+  specialSkillDesc: string;
+  specialSkillCost: number;
+  specialSkillCooldown: number;
+  iconSvg: string;
+}
 
 export interface HudSnapshot {
   screenState: GameScreenState;
@@ -95,6 +153,68 @@ export interface HudSnapshot {
   endingReveal: EndingRevealState;
   idleSecretActive: boolean;
   idleSecretStage: IdleInteractionStage;
+  // Expanded RPG systems
+  ashCurrency: number;
+  droppedAshAmount: number;
+  equippedWeaponId: WeaponId;
+  equippedWeaponName: string;
+  equippedWeaponRarity: string;
+  equippedWeaponIconSvg: string;
+  hasSpecialSkill: boolean;
+  specialSkillName: string;
+  specialCooldown: number;
+  specialMaxCooldown: number;
+  inventoryOpen: boolean;
+  weaponsCatalog: WeaponHudEntry[];
+  unlockedWeaponCount: number;
+  discoveredSecretsCount: number;
+  totalSecretsCount: number;
+  inspectedEchoesCount: number;
+  questStage: 'not_started' | 'active' | 'completed';
+  eclipsePhaseLabel: string;
+  eclipseIntensity: number;
+  isTotalEclipse: boolean;
+  eclipseSpecterActive: boolean;
+  eclipseSpecterHp: number;
+  eclipseSpecterMaxHp: number;
+  npcDialogOpen: boolean;
+  npcDialogue: WandererDialoguePayload | null;
+  npcResponseText: string;
+  loreDialogOpen: boolean;
+  loreDialogTitle: string;
+  loreDialogStatus: string;
+  loreDialogBody: string;
+  revelationSubtitle: RevelationSubtitleState;
+  canSkipPostVictoryCutscene: boolean;
+  currentRegionName: string;
+  // Cinzavale Economy, Equipment Upgrades, Flasks & Training
+  equippedWeaponLevel: number;
+  armorTier: number;
+  healFlasks: number;
+  maxHealFlasks: number;
+  buffElixirs: number;
+  materials: {
+    iron: number;
+    rootCore: number;
+    runicShard: number;
+  };
+  ownedItems: string[];
+  cityServiceModal: CityServiceModalKind | null;
+  activeMarketStall: MarketStallId;
+  cityServiceFeedback: string;
+  forgeQuote: ForgeUpgradeQuote;
+  drawbridgeLowered: boolean;
+  bountyAccepted: boolean;
+  bountyKills: number;
+  bountyCompleted: boolean;
+  rumorAccepted: boolean;
+  rumorCompleted: boolean;
+  trainingActive: boolean;
+  trainingStep: number;
+  trainingTitle: string;
+  trainingPrompt: string;
+  trainingCompleted: boolean;
+  trainingSkipped: boolean;
 }
 
 export interface EclipseEngineOptions {
@@ -144,12 +264,17 @@ export class EclipseEngine {
   private readonly input: InputManager;
 
   private readonly keyLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly rimLight: THREE.DirectionalLight;
   private readonly runtimeObstacles: WorldObstacle[] = [];
   private readonly bossObstacle: WorldObstacle;
+  private readonly wandererNpc = new MysteriousNpcRenderer();
+  private readonly echoesAndSecrets = new EchoesAndSecretsRenderer();
+  private readonly eclipseSpecter: EclipseSpecter;
 
   // Player state
   private playerX = GAME_CONFIG.player.spawnX;
-  private playerY = terrainHeightAt(GAME_CONFIG.player.spawnX, GAME_CONFIG.player.spawnZ);
+  private playerY = surfaceHeightAt(GAME_CONFIG.player.spawnX, GAME_CONFIG.player.spawnZ, true);
   private playerZ = GAME_CONFIG.player.spawnZ;
   private playerYaw = GAME_CONFIG.player.spawnYaw;
   private prevPlayerYaw = GAME_CONFIG.player.spawnYaw;
@@ -180,15 +305,38 @@ export class EclipseEngine {
   private outcome: 'victory' | 'defeat' | null = null;
   private latestFrame: CutsceneFrameState = this.cutscene.getFrameState();
   private latestPostVictoryFrame: PostVictoryFrameState = this.postVictoryCutscene.getFrameState();
+  private campaign: CampaignSaveState = createDefaultCampaignState();
   private deathCount = 0;
   private deathRecordedThisLife = false;
   private vorgrathDefeatedInCampaign = false;
   private victoryCutsceneSeen = false;
+  private brazierWestLit = false;
+  private brazierEastLit = false;
   private sanctumDialogOpen = false;
+  private inventoryOpen = false;
+  private npcDialogOpen = false;
+  private npcDialoguePayload: WandererDialoguePayload | null = null;
+  private npcResponseText = '';
+  private loreDialogOpen = false;
+  private loreDialogTitle = '';
+  private loreDialogStatus = '';
+  private loreDialogBody = '';
+  private lastEclipseTotal = false;
+  private eclipseSaveTimer = 0;
   private victoryToastText = '';
   private victoryToastTimer = 0;
   private lastIdleJumpVelY = 0;
   private lastIdleStage: IdleInteractionStage = 'inactive';
+
+  // Cinzavale city services, combat training & northern approach dread audio
+  private activeCityModal: CityServiceModalKind | null = null;
+  private activeMarketStall: MarketStallId = 'alquimista';
+  private cityServiceFeedback = '';
+  private trainingSessionActive = false;
+  private presenceAudioTimer = 2.6;
+
+  private readonly floorHeightAt = (x: number, z: number): number =>
+    surfaceHeightAt(x, z, this.campaign.drawbridgeLowered);
 
   // Lifecycle state
   private screenState: GameScreenState = 'title';
@@ -269,12 +417,12 @@ export class EclipseEngine {
     pmrem.dispose();
 
     // Lighting rig: warm directional key + cool hemisphere fill + cold rim backlight
-    const hemiLight = new THREE.HemisphereLight(
+    this.hemiLight = new THREE.HemisphereLight(
       GAME_CONFIG.atmosphere.hemiSkyHex,
       GAME_CONFIG.atmosphere.hemiGroundHex,
       GAME_CONFIG.atmosphere.hemiIntensity,
     );
-    this.scene.add(hemiLight);
+    this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(
       GAME_CONFIG.atmosphere.keyLightHex,
@@ -294,22 +442,28 @@ export class EclipseEngine {
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    const rimLight = new THREE.DirectionalLight(
+    this.rimLight = new THREE.DirectionalLight(
       GAME_CONFIG.atmosphere.rimLightHex,
       GAME_CONFIG.atmosphere.rimLightIntensity,
     );
-    rimLight.position.set(-14, 14, -26);
-    this.scene.add(rimLight);
+    this.rimLight.position.set(-14, 14, -26);
+    this.scene.add(this.rimLight);
 
     // Build procedural textures, world, warrior, and Vorgrath boss
     this.textures = createProceduralTextureSet(this.renderer.capabilities.getMaxAnisotropy());
     this.world = new DarkFantasyWorld(this.textures);
     this.scene.add(this.world.group);
 
-    const campaign = this.loadCampaignState();
-    this.deathCount = campaign.deathCount;
-    this.vorgrathDefeatedInCampaign = campaign.vorgrathDefeatedInCampaign;
-    this.victoryCutsceneSeen = campaign.victoryCutsceneSeen;
+    this.campaign = this.loadCampaignState();
+    this.deathCount = this.campaign.deathCount;
+    this.vorgrathDefeatedInCampaign = this.campaign.vorgrathDefeatedInCampaign;
+    this.victoryCutsceneSeen = this.campaign.victoryCutsceneSeen;
+    this.combat.setEquippedWeapon(this.campaign.equippedWeapon);
+    this.syncEquipmentAndWorld();
+    const cryptUnlocked = this.campaign.discoveredSecrets.includes('secret-brazier-puzzle');
+    this.brazierWestLit = cryptUnlocked;
+    this.brazierEastLit = cryptUnlocked;
+    this.world.setSecretCryptOpened(cryptUnlocked);
     this.world.updateSanctumState(this.vorgrathDefeatedInCampaign, 0);
 
     this.ritual.enableRuinPatrolMode();
@@ -317,6 +471,23 @@ export class EclipseEngine {
     this.stoneGuardians.group.visible = true;
     this.stoneGuardians.sync(this.ritual, 0, 0, 0);
     this.scene.add(this.stoneGuardians.group);
+
+    this.wandererNpc.setSpot(resolveWandererLocation(this.campaign));
+    this.scene.add(this.wandererNpc.group);
+
+    this.eclipseSpecter = new EclipseSpecter(this.textures);
+    this.eclipseSpecter.resetEncounter(this.campaign.eclipse.defeatedEclipseCreature);
+    this.scene.add(this.eclipseSpecter.group);
+
+    this.scene.add(this.echoesAndSecrets.group);
+    const initialEclipse = evaluateEclipsePhase(this.campaign.eclipse.cycleTime);
+    this.lastEclipseTotal = initialEclipse.isTotalEclipse;
+    this.echoesAndSecrets.syncWithCampaign(
+      this.campaign,
+      this.brazierWestLit,
+      this.brazierEastLit,
+      initialEclipse.isTotalEclipse,
+    );
 
     this.biomeVistas = new BiomeShowcaseVistas(this.textures);
     this.scene.add(this.biomeVistas.group);
@@ -351,7 +522,13 @@ export class EclipseEngine {
       onJump: () => this.handleJumpInput(),
       onLightAttack: () => this.handleAttackInput('light'),
       onHeavyAttack: () => this.handleAttackInput('heavy'),
+      onSpecialSkill: () => this.handleSpecialSkillInput(),
+      onToggleInventory: () => this.toggleInventory(),
+      onSelectWeapon: (slot) => this.selectWeaponSlot(slot),
+      onSwapWeapon: () => this.swapWeapon(),
+      onSkipCutscene: () => this.skipPostVictoryCutscene(),
       onInteract: () => this.handleInteractInput(),
+      onUseHealFlask: () => this.useHealFlask(),
       onToggleMute: () => this.toggleMute(),
       onUserGesture: () => this.unlockAudioOnGesture(),
     });
@@ -378,6 +555,15 @@ export class EclipseEngine {
     this.sound.unlock();
   }
 
+  private syncEquipmentAndWorld(): void {
+    const wLevel = this.campaign.weaponLevels[this.campaign.equippedWeapon] ?? 0;
+    this.combat.setEquipmentModifiers(wLevel, this.campaign.armorTier);
+    this.combat.setMaxHpBonus(this.campaign.maxHpBonus);
+    if (this.campaign.ownedItems.includes('city-alley-chest')) {
+      this.world.cityBuilder.openAlleyChestVisual();
+    }
+  }
+
   private setScreenState(next: GameScreenState): void {
     this.screenState = next;
     document.body.dataset.state = next;
@@ -397,6 +583,7 @@ export class EclipseEngine {
     }
 
     if (this.screenState === 'title') {
+      this.playerY = this.floorHeightAt(this.playerX, this.playerZ);
       this.camFollowX = this.playerX;
       this.camFollowY = this.playerY + GAME_CONFIG.camera.targetOffsetY;
       this.camFollowZ = this.playerZ;
@@ -404,6 +591,9 @@ export class EclipseEngine {
       this.camPitch = this.targetCamPitch;
       this.camDist = this.targetCamDist;
       this.applyGameplayCamera();
+    }
+    if (!this.campaign.training.completed && !this.campaign.training.skipped) {
+      this.trainingSessionActive = true;
     }
     this.setScreenState('playing');
   }
@@ -423,6 +613,12 @@ export class EclipseEngine {
     this.deathFadeAmount = 0;
     this.deathRecordedThisLife = false;
     this.sanctumDialogOpen = false;
+    this.inventoryOpen = false;
+    this.npcDialogOpen = false;
+    this.npcResponseText = '';
+    this.loreDialogOpen = false;
+    this.activeCityModal = null;
+    this.cityServiceFeedback = '';
     this.victoryToastText = '';
     this.victoryToastTimer = 0;
     this.combat.reset();
@@ -437,9 +633,11 @@ export class EclipseEngine {
       terrainHeightAt(GAME_CONFIG.boss.arenaX, GAME_CONFIG.boss.arenaZ),
       GAME_CONFIG.boss.arenaZ,
     );
+    this.eclipseSpecter.resetEncounter(this.campaign.eclipse.defeatedEclipseCreature);
     this.world.updateBarricades(0, false, false);
     this.world.updateGroundCracks(0, 0);
     this.world.updateSanctumState(this.vorgrathDefeatedInCampaign, this.elapsedTime);
+    this.syncWorldRenderers();
     this.cutscene.resetForRespawn(true);
     this.postVictoryCutscene.reset();
     this.idleInteraction.resetAll();
@@ -461,10 +659,24 @@ export class EclipseEngine {
 
   resetCampaign(): void {
     if (this.disposed) return;
+    this.campaign = createDefaultCampaignState();
     this.deathCount = 0;
     this.vorgrathDefeatedInCampaign = false;
     this.victoryCutsceneSeen = false;
     this.deathRecordedThisLife = false;
+    this.brazierWestLit = false;
+    this.brazierEastLit = false;
+    this.inventoryOpen = false;
+    this.npcDialogOpen = false;
+    this.loreDialogOpen = false;
+    this.activeCityModal = null;
+    this.cityServiceFeedback = '';
+    this.combat.setEquippedWeapon(this.campaign.equippedWeapon);
+    this.syncEquipmentAndWorld();
+    this.world.setSecretCryptOpened(false);
+    this.wandererNpc.setSpot(resolveWandererLocation(this.campaign));
+    this.eclipseSpecter.resetEncounter(false);
+    this.syncWorldRenderers();
     this.saveCampaignState();
     this.returnToTitle();
     this.startGame(true);
@@ -482,11 +694,19 @@ export class EclipseEngine {
     this.impactShakeBoost = 0;
     this.deathRecordedThisLife = false;
     this.sanctumDialogOpen = false;
+    this.inventoryOpen = false;
+    this.npcDialogOpen = false;
+    this.npcResponseText = '';
+    this.loreDialogOpen = false;
+    this.activeCityModal = null;
+    this.cityServiceFeedback = '';
     this.victoryToastText = '';
     this.victoryToastTimer = 0;
     this.velY = 0;
     this.combat.reset();
+    this.syncEquipmentAndWorld();
     this.warrior.resetPose();
+    this.eclipseSpecter.resetEncounter(this.campaign.eclipse.defeatedEclipseCreature);
     this.idleInteraction.resetAll();
     this.lastIdleStage = 'inactive';
     this.lastIdleJumpVelY = 0;
@@ -513,12 +733,12 @@ export class EclipseEngine {
       this.sound.setCombatMusicActive(false);
       this.resetPlayerPosition();
     } else {
-      // Respawn inside the clearing north of the south barricade directly into boss combat
+      // Respawn inside the northern clearing approach directly into boss combat
       this.ritual.enableRuinPatrolMode();
 
       this.playerX = 0;
-      this.playerZ = -15.4;
-      this.playerY = terrainHeightAt(this.playerX, this.playerZ);
+      this.playerZ = GAME_CONFIG.boss.arenaZ + 15.0;
+      this.playerY = this.floorHeightAt(this.playerX, this.playerZ);
       this.playerYaw = Math.PI;
       this.prevPlayerYaw = this.playerYaw;
       this.velX = 0;
@@ -541,6 +761,7 @@ export class EclipseEngine {
     this.stoneGuardians.group.visible = true;
     this.stoneGuardians.sync(this.ritual, this.elapsedTime, 0, 0);
     this.world.updateSanctumState(this.vorgrathDefeatedInCampaign, this.elapsedTime);
+    this.syncWorldRenderers();
     this.latestFrame = this.cutscene.getFrameState();
     this.input.setCutsceneLocked(false);
     this.camFollowX = this.playerX;
@@ -552,8 +773,7 @@ export class EclipseEngine {
 
   togglePause(): void {
     if (this.disposed || this.screenState === 'title' || this.screenState === 'gameover') return;
-    if (this.sanctumDialogOpen) {
-      this.closeSanctumDialog();
+    if (this.closeAnyModal()) {
       return;
     }
     if (this.pendingEndOutcome === 'defeat' || this.postVictoryCutscene.isPlaying) return;
@@ -566,6 +786,32 @@ export class EclipseEngine {
     }
   }
 
+  private hasOpenModal(): boolean {
+    return (
+      this.sanctumDialogOpen ||
+      this.inventoryOpen ||
+      this.npcDialogOpen ||
+      this.loreDialogOpen ||
+      this.activeCityModal !== null
+    );
+  }
+
+  closeAnyModal(): boolean {
+    if (!this.hasOpenModal()) return false;
+    this.sanctumDialogOpen = false;
+    this.inventoryOpen = false;
+    this.activeCityModal = null;
+    this.cityServiceFeedback = '';
+    if (this.npcDialogOpen) {
+      this.closeNpcDialog();
+      return true;
+    }
+    this.loreDialogOpen = false;
+    this.idleInteraction.recordAction(true);
+    this.pushHudSnapshot(true);
+    return true;
+  }
+
   closeSanctumDialog(): void {
     if (!this.sanctumDialogOpen) return;
     this.sanctumDialogOpen = false;
@@ -573,11 +819,329 @@ export class EclipseEngine {
     this.pushHudSnapshot(true);
   }
 
+  closeLoreDialog(): void {
+    if (!this.loreDialogOpen) return;
+    this.loreDialogOpen = false;
+    this.idleInteraction.recordAction(true);
+    this.pushHudSnapshot(true);
+  }
+
+  closeCityModal(): void {
+    if (!this.activeCityModal) return;
+    this.activeCityModal = null;
+    this.cityServiceFeedback = '';
+    this.idleInteraction.recordAction(true);
+    this.pushHudSnapshot(true);
+  }
+
+  selectMarketStall(stall: MarketStallId): void {
+    this.activeMarketStall = stall;
+    this.cityServiceFeedback = '';
+    this.pushHudSnapshot(true);
+  }
+
+  useHealFlask(): void {
+    if (this.isGameplayInputBlocked()) return;
+    this.unlockAudioOnGesture();
+    this.interruptIdleSecretIfNeeded(true);
+
+    if (this.campaign.healFlasks > 0) {
+      if (this.combat.useHealFlask(45, false)) {
+        this.campaign.healFlasks--;
+        this.sound.playHealFlask();
+        this.saveCampaignState();
+        this.showToast(`Frasco de Brasa usado (+45 Vida) · Restam ${this.campaign.healFlasks}`, 3.0);
+        this.pushHudSnapshot(true);
+      } else {
+        this.showToast('Sua Vida já está completa.', 2.2);
+      }
+      return;
+    }
+
+    if (this.campaign.buffElixirs > 0) {
+      if (this.combat.useHealFlask(45, true)) {
+        this.campaign.buffElixirs--;
+        this.sound.playHealFlask();
+        this.saveCampaignState();
+        this.showToast('Elixir de Cinza Viva consumido (+45 Vida e Vigor)!', 3.4);
+        this.pushHudSnapshot(true);
+      }
+      return;
+    }
+
+    this.showToast('Sem Frascos de Brasa! Reabasteça no Mercado ou na Taverna de Cinzavale.', 3.2);
+  }
+
+  buyMarketItem(itemId: string): void {
+    const res = purchaseMarketItem(this.campaign, itemId);
+    this.cityServiceFeedback = res.message;
+    if (res.ok) {
+      this.sound.playPurchaseCoin();
+      this.syncEquipmentAndWorld();
+      this.saveCampaignState();
+      this.showToast(res.message, 3.4);
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  upgradeEquippedWeaponForge(): void {
+    const res = forgeUpgradeEquippedWeapon(this.campaign);
+    this.cityServiceFeedback = res.message;
+    if (res.ok) {
+      this.sound.playForgeHammer();
+      this.syncEquipmentAndWorld();
+      this.saveCampaignState();
+      this.showToast(res.message, 3.6);
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  upgradeArmorForge(): void {
+    const res = forgeUpgradeArmor(this.campaign);
+    this.cityServiceFeedback = res.message;
+    if (res.ok) {
+      this.sound.playForgeHammer();
+      this.syncEquipmentAndWorld();
+      this.saveCampaignState();
+      this.showToast(res.message, 3.6);
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  craftTonicForge(): void {
+    const res = craftSacredTonic(this.campaign);
+    this.cityServiceFeedback = res.message;
+    if (res.ok) {
+      this.sound.playForgeHammer();
+      this.syncEquipmentAndWorld();
+      this.saveCampaignState();
+      this.showToast(res.message, 3.6);
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  restAtTavern(): void {
+    this.combat.restoreFull();
+    this.campaign.healFlasks = this.campaign.maxHealFlasks;
+    this.sound.playHealFlask();
+    this.saveCampaignState();
+    this.cityServiceFeedback = 'Descanso concluído na lareira: Vida, Estamina e Frascos restaurados!';
+    this.showToast('Descanso no Corvo Cinzento · Forças e Frascos restaurados', 3.4);
+    this.pushHudSnapshot(true);
+  }
+
+  acceptTavernRumor(): void {
+    if (!this.campaign.sideQuests.rumorAccepted) {
+      this.campaign.sideQuests.rumorAccepted = true;
+      this.sound.playRitualChime();
+      this.saveCampaignState();
+      this.cityServiceFeedback =
+        'Rumor anotado: explore o beco escondido a sudeste da cidade ou os acampamentos no Caminho do Norte.';
+    } else if (this.campaign.sideQuests.rumorCompleted) {
+      this.cityServiceFeedback = 'Você já investigou os rumores do Corvo Cinzento.';
+    } else {
+      this.cityServiceFeedback =
+        'Investigue o beco oculto de Cinzavale ou os diários da expedição ao norte.';
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  acceptNoticeBounty(): void {
+    if (!this.campaign.sideQuests.bountyAccepted) {
+      this.campaign.sideQuests.bountyAccepted = true;
+      this.sound.playRitualChime();
+      this.saveCampaignState();
+      this.cityServiceFeedback =
+        'Contrato aceito: derrote pelo menos 1 Guardião das Ruínas além da Ponte Levadiça.';
+    } else {
+      this.cityServiceFeedback =
+        this.campaign.sideQuests.bountyKills > 0
+          ? 'Guardião abatido! Reivindique sua recompensa.'
+          : 'Derrote 1 Guardião das Ruínas ao norte do fosso.';
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  claimNoticeBounty(): void {
+    if (
+      this.campaign.sideQuests.bountyAccepted &&
+      !this.campaign.sideQuests.bountyCompleted &&
+      this.campaign.sideQuests.bountyKills >= 1
+    ) {
+      this.campaign.sideQuests.bountyCompleted = true;
+      this.campaign.ashCurrency += 95;
+      this.campaign.materials.rootCore += 1;
+      this.sound.playSecretUnlockChime();
+      this.saveCampaignState();
+      this.cityServiceFeedback = 'Contrato cumprido! +95 Cinzas e +1 Núcleo de Raiz recebidos.';
+      this.showToast('CONTRATO CUMPRIDO · +95 Cinzas e 1 Núcleo de Raiz', 4.0);
+    } else {
+      this.cityServiceFeedback = 'Abata um Guardião das Ruínas primeiro para reivindicar o prêmio.';
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  startCombatTraining(): void {
+    this.campaign.training.step = 0;
+    this.campaign.training.completed = false;
+    this.campaign.training.skipped = false;
+    this.trainingSessionActive = true;
+    this.activeCityModal = null;
+    this.cityServiceFeedback = '';
+    this.sound.playSwordDraw();
+    this.saveCampaignState();
+    this.showToast('Treino do Pátio iniciado — siga os 5 passos com os Bonecos.', 3.6);
+    this.pushHudSnapshot(true);
+  }
+
+  skipCombatTraining(): void {
+    this.campaign.training.skipped = true;
+    this.trainingSessionActive = false;
+    if (this.activeCityModal === 'instructor') {
+      this.activeCityModal = null;
+    }
+    this.sound.playEchoWhisper();
+    this.saveCampaignState();
+    this.showToast('Treinamento ignorado. Você pode retomá-lo com o Capitão Vaelen.', 3.2);
+    this.pushHudSnapshot(true);
+  }
+
+  toggleInventory(): void {
+    if (
+      this.disposed ||
+      this.screenState !== 'playing' ||
+      this.latestFrame.controlsLocked ||
+      this.latestPostVictoryFrame.controlsLocked ||
+      this.pendingEndOutcome === 'defeat'
+    ) {
+      return;
+    }
+    this.unlockAudioOnGesture();
+    this.interruptIdleSecretIfNeeded(true);
+    this.sanctumDialogOpen = false;
+    this.loreDialogOpen = false;
+    this.activeCityModal = null;
+    if (this.npcDialogOpen) {
+      this.closeNpcDialog();
+    }
+    this.inventoryOpen = !this.inventoryOpen;
+    this.combat.setBlockDesired(false);
+    this.pushHudSnapshot(true);
+  }
+
+  equipWeapon(weaponId: WeaponId): boolean {
+    if (!this.campaign.unlockedWeapons.includes(weaponId)) return false;
+    if (this.campaign.equippedWeapon === weaponId) return true;
+    this.campaign.equippedWeapon = weaponId;
+    this.combat.setEquippedWeapon(weaponId);
+    this.syncEquipmentAndWorld();
+    this.sound.playSwordDraw();
+    this.saveCampaignState();
+    this.showToast(`Equipado: ${getWeaponSpec(weaponId).name}`, 3.5);
+    this.pushHudSnapshot(true);
+    return true;
+  }
+
+  selectWeaponSlot(slot: 1 | 2): void {
+    if (this.screenState !== 'playing' || this.latestFrame.controlsLocked || this.latestPostVictoryFrame.controlsLocked) {
+      return;
+    }
+    const target: WeaponId = slot === 1 ? 'exiled_greatsword' : 'martelo_deus_enraizado';
+    if (!this.campaign.unlockedWeapons.includes(target)) {
+      if (slot === 2) {
+        this.showToast('Derrote Vorgrath para obter o Martelo do Deus Enraizado.', 3.2);
+      }
+      return;
+    }
+    this.equipWeapon(target);
+  }
+
+  swapWeapon(): void {
+    if (this.campaign.unlockedWeapons.length < 2) return;
+    const next: WeaponId =
+      this.campaign.equippedWeapon === 'exiled_greatsword'
+        ? 'martelo_deus_enraizado'
+        : 'exiled_greatsword';
+    this.equipWeapon(next);
+  }
+
+  chooseWandererOption(optionId: string): void {
+    if (!this.npcDialogOpen || !this.npcDialoguePayload) return;
+    const opt = this.npcDialoguePayload.options.find((o) => o.id === optionId);
+    if (!opt) return;
+    if (opt.action === 'close') {
+      this.closeNpcDialog();
+      return;
+    }
+
+    if (opt.action === 'accept_quest') {
+      this.campaign.npc.questStage = 'active';
+      this.sound.playRitualChime();
+    } else if (opt.action === 'claim_quest' && !this.campaign.npc.questRewardClaimed) {
+      this.campaign.npc.questStage = 'completed';
+      this.campaign.npc.questRewardClaimed = true;
+      this.campaign.ashCurrency += 250;
+      this.campaign.maxHpBonus = Math.min(80, this.campaign.maxHpBonus + 20);
+      this.combat.setMaxHpBonus(this.campaign.maxHpBonus);
+      this.combat.heal(40);
+      this.sound.playSecretUnlockChime();
+      this.showToast('VIGÍLIA CONCLUÍDA · +250 Cinzas e +20 Vida Máx!', 5.0);
+    } else if (opt.action === 'choice_honor') {
+      this.campaign.npc.choices.stance = 'honor';
+      this.campaign.narrative.honoredFallen = true;
+      this.sound.playEchoWhisper();
+    } else if (opt.action === 'choice_roots') {
+      this.campaign.npc.choices.stance = 'roots';
+      this.campaign.narrative.studiedRoots = true;
+      this.sound.playEchoWhisper();
+    } else if (opt.action === 'choice_eclipse') {
+      this.campaign.npc.choices.stance = 'eclipse';
+      this.campaign.narrative.embracedEclipse = true;
+      this.sound.playEclipseShift();
+    }
+
+    this.saveCampaignState();
+    const eclipseSnap = evaluateEclipsePhase(this.campaign.eclipse.cycleTime);
+    this.npcDialoguePayload = buildWandererDialogue(this.campaign, eclipseSnap.isTotalEclipse);
+    this.npcResponseText = opt.responseText;
+    this.pushHudSnapshot(true);
+  }
+
+  closeNpcDialog(): void {
+    if (!this.npcDialogOpen) return;
+    this.npcDialogOpen = false;
+    this.npcResponseText = '';
+    const spot = this.wandererNpc.getCurrentSpot();
+    const talkKey = `met_${spot.id}`;
+    if (!this.campaign.npc.talkedIds.includes(talkKey)) {
+      this.campaign.npc.talkedIds.push(talkKey);
+      this.campaign.npc.encounterCount++;
+    }
+    if (this.campaign.vorgrathDefeatedInCampaign && !this.campaign.npc.talkedIds.includes('post_victory_city')) {
+      this.campaign.npc.talkedIds.push('post_victory_city');
+    }
+    this.wandererNpc.setSpot(resolveWandererLocation(this.campaign));
+    this.saveCampaignState();
+    this.idleInteraction.recordAction(true);
+    this.pushHudSnapshot(true);
+  }
+
+  skipPostVictoryCutscene(): void {
+    if (this.disposed || !this.postVictoryCutscene.isPlaying) return;
+    if (this.postVictoryCutscene.skipToEndingScreen(this.victoryCutsceneSeen)) {
+      this.latestPostVictoryFrame = this.postVictoryCutscene.getFrameState();
+      this.biomeVistas.sync(this.latestPostVictoryFrame, this.elapsedTime, 0);
+      this.sound.setCutsceneFade(0);
+      this.pushHudSnapshot(true);
+    }
+  }
+
   continueExploring(): void {
     if (this.disposed || !this.postVictoryCutscene.isEndingScreen) return;
     this.unlockAudioOnGesture();
     this.postVictoryCutscene.finishToExplore();
     this.victoryCutsceneSeen = true;
+    this.campaign.victoryCutsceneSeen = true;
     this.saveCampaignState();
     this.latestPostVictoryFrame = this.postVictoryCutscene.getFrameState();
     this.biomeVistas.sync(this.latestPostVictoryFrame, this.elapsedTime, 0);
@@ -590,8 +1154,7 @@ export class EclipseEngine {
     this.camFollowY = this.playerY + GAME_CONFIG.camera.targetOffsetY;
     this.camFollowZ = this.playerZ;
     this.idleInteraction.recordAction(true);
-    this.victoryToastText = `VORGRATH PURIFICADO · Caminho norte ao ${GAME_CONFIG.landmark.name} aberto`;
-    this.victoryToastTimer = 6.0;
+    this.showToast(`VORGRATH PURIFICADO · Caminho norte ao ${GAME_CONFIG.landmark.name} aberto`, 6.0);
     this.pushHudSnapshot(true);
   }
 
@@ -599,6 +1162,9 @@ export class EclipseEngine {
     if (this.disposed || !this.victoryCutsceneSeen) return;
     this.unlockAudioOnGesture();
     this.sanctumDialogOpen = false;
+    this.inventoryOpen = false;
+    this.npcDialogOpen = false;
+    this.loreDialogOpen = false;
     this.interruptIdleSecretIfNeeded(true);
     if (this.screenState === 'paused') {
       this.setScreenState('playing');
@@ -615,7 +1181,7 @@ export class EclipseEngine {
       this.camYaw,
       this.camPitch,
       this.camDist,
-      terrainHeightAt,
+      this.floorHeightAt,
       GAME_CONFIG.camera.minTerrainClearance,
     );
     const arenaY = terrainHeightAt(GAME_CONFIG.boss.arenaX, GAME_CONFIG.boss.arenaZ);
@@ -627,6 +1193,7 @@ export class EclipseEngine {
       },
       { x: this.vorgrathAI.x, y: arenaY, z: this.vorgrathAI.z },
       { x: this.playerX, y: this.playerY, z: this.playerZ },
+      { endingVariant: resolveEndingVariant(this.campaign), allowSkip: true },
     );
     if (started) {
       this.latestPostVictoryFrame = this.postVictoryCutscene.getFrameState();
@@ -649,7 +1216,7 @@ export class EclipseEngine {
     this.lastIdleJumpVelY = 0;
     this.playerX = GAME_CONFIG.player.spawnX;
     this.playerZ = GAME_CONFIG.player.spawnZ;
-    this.playerY = terrainHeightAt(this.playerX, this.playerZ);
+    this.playerY = this.floorHeightAt(this.playerX, this.playerZ);
     this.playerYaw = GAME_CONFIG.player.spawnYaw;
     this.prevPlayerYaw = this.playerYaw;
     this.velX = 0;
@@ -695,12 +1262,30 @@ export class EclipseEngine {
       this.latestFrame.controlsLocked ||
       this.latestPostVictoryFrame.controlsLocked ||
       this.pendingEndOutcome === 'defeat' ||
-      this.sanctumDialogOpen
+      this.hasOpenModal()
     );
   }
 
+  private showToast(text: string, duration = 4.2): void {
+    this.victoryToastText = text;
+    this.victoryToastTimer = duration;
+  }
+
+  private syncWorldRenderers(): void {
+    const ec = evaluateEclipsePhase(this.campaign.eclipse.cycleTime);
+    const cryptUnlocked = this.campaign.discoveredSecrets.includes('secret-brazier-puzzle');
+    this.world.setSecretCryptOpened(cryptUnlocked);
+    this.echoesAndSecrets.syncWithCampaign(
+      this.campaign,
+      this.brazierWestLit,
+      this.brazierEastLit,
+      ec.isTotalEclipse,
+    );
+    this.wandererNpc.setSpot(resolveWandererLocation(this.campaign));
+  }
+
   private interruptIdleSecretIfNeeded(fromInput = true): void {
-    const groundY = terrainHeightAt(this.playerX, this.playerZ);
+    const groundY = this.floorHeightAt(this.playerX, this.playerZ);
     const wasAirborne = this.idleInteraction.isActive && this.playerY > groundY + 0.04;
     const preservedVelY = this.lastIdleJumpVelY;
     this.idleInteraction.recordAction(fromInput);
@@ -723,6 +1308,9 @@ export class EclipseEngine {
       this.scene.fog.color.setHex(GAME_CONFIG.atmosphere.fogHex);
       this.scene.fog.density = GAME_CONFIG.atmosphere.fogDensity;
     }
+    this.keyLight.color.setHex(GAME_CONFIG.atmosphere.keyLightHex);
+    this.keyLight.intensity = GAME_CONFIG.atmosphere.keyLightIntensity;
+    this.hemiLight.intensity = GAME_CONFIG.atmosphere.hemiIntensity;
   }
 
   private handleDodgeInput(): void {
@@ -737,6 +1325,20 @@ export class EclipseEngine {
     if (this.combat.tryStartDodge(dodgeX, dodgeZ)) {
       this.playerYaw = Math.atan2(dodgeX, dodgeZ);
       this.sound.playDodge();
+      if (
+        this.trainingSessionActive &&
+        !this.campaign.training.completed &&
+        !this.campaign.training.skipped &&
+        this.campaign.training.step === 4
+      ) {
+        this.campaign.training.step = 5;
+        this.campaign.training.completed = true;
+        this.trainingSessionActive = false;
+        this.campaign.ashCurrency += 60;
+        this.sound.playSecretUnlockChime();
+        this.saveCampaignState();
+        this.showToast('TREINO CONCLUÍDO · +60 Cinzas concedidas pelo Capitão Vaelen!', 4.2);
+      }
       this.pushHudSnapshot(true);
     }
   }
@@ -761,9 +1363,106 @@ export class EclipseEngine {
       this.sound.playSwordDraw();
       this.pushHudSnapshot(true);
     } else if (atkRes.started) {
-      this.sound.playSwordSwing(type === 'heavy');
+      if (this.combat.equippedWeaponId === 'martelo_deus_enraizado') {
+        this.sound.playHammerSwing(type === 'heavy');
+      } else {
+        this.sound.playSwordSwing(type === 'heavy');
+      }
       this.pushHudSnapshot(true);
     }
+  }
+
+  private handleSpecialSkillInput(): void {
+    if (this.isGameplayInputBlocked()) return;
+    this.unlockAudioOnGesture();
+    this.interruptIdleSecretIfNeeded(true);
+    if (!getWeaponSpec(this.combat.equippedWeaponId).hasSpecialSkill) {
+      this.showToast('Equipe o Martelo do Deus Enraizado [2 / Tab] para usar o Golpe Telúrico.', 3.2);
+      this.pushHudSnapshot(true);
+      return;
+    }
+    const aimYaw = computeCameraAimYaw(this.camYaw);
+    const res = this.combat.tryStartSpecialSkill(aimYaw);
+    if (res.drewSword) {
+      this.sound.playSwordDraw();
+      this.pushHudSnapshot(true);
+    } else if (res.started) {
+      this.sound.playHammerSwing(true);
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  private findNearestCityOrPathTarget() {
+    let best:
+      | (typeof this.world.cityBuilder.interactables)[number]
+      | (typeof this.world.forgottenPath.interactables)[number]
+      | null = null;
+    let bestDist = Infinity;
+
+    for (const t of this.world.cityBuilder.interactables) {
+      const d = Math.hypot(this.playerX - t.x, this.playerZ - t.z);
+      if (d <= t.radius && d < bestDist) {
+        bestDist = d;
+        best = t;
+      }
+    }
+    for (const t of this.world.forgottenPath.interactables) {
+      const d = Math.hypot(this.playerX - t.x, this.playerZ - t.z);
+      if (d <= t.radius && d < bestDist) {
+        bestDist = d;
+        best = t;
+      }
+    }
+    return best;
+  }
+
+  private resolveActiveInteractPrompt(): { promptText: string } | null {
+    const ec = evaluateEclipsePhase(this.campaign.eclipse.cycleTime);
+    if (this.wandererNpc.isPlayerInRange(this.playerX, this.playerZ)) {
+      return { promptText: '[E] Falar com O Errante das Cinzas' };
+    }
+    const cryptOpen = this.campaign.discoveredSecrets.includes('secret-brazier-puzzle');
+    const worldPrompt = this.echoesAndSecrets.getNearestPrompt(
+      this.playerX,
+      this.playerZ,
+      this.campaign,
+      this.brazierWestLit,
+      this.brazierEastLit,
+      cryptOpen,
+      ec.isTotalEclipse,
+    );
+    if (worldPrompt) return worldPrompt;
+
+    const serviceTarget = this.findNearestCityOrPathTarget();
+    if (serviceTarget) {
+      if (serviceTarget.kind === 'drawbridge_lever') {
+        return {
+          promptText: this.campaign.drawbridgeLowered
+            ? '[E] Erguer Ponte Levadiça'
+            : '[E] Abaixar Ponte Levadiça',
+        };
+      }
+      if (serviceTarget.kind === 'city_chest' && this.campaign.ownedItems.includes('city-alley-chest')) {
+        return { promptText: '[E] Arca do Beco (Já Saqueada)' };
+      }
+      return { promptText: serviceTarget.label };
+    }
+
+    const cityInfo = this.world.getCityInteractionInfo(
+      this.playerX,
+      this.playerZ,
+      this.vorgrathDefeatedInCampaign,
+      ec.isTotalEclipse,
+    );
+    if (cityInfo) return { promptText: cityInfo.promptText };
+
+    const sanctumInfo = this.world.getSanctumInteractionInfo(
+      this.playerX,
+      this.playerZ,
+      this.vorgrathDefeatedInCampaign,
+    );
+    if (sanctumInfo.inRange) return { promptText: sanctumInfo.promptText };
+    return null;
   }
 
   private handleInteractInput(): void {
@@ -778,11 +1477,184 @@ export class EclipseEngine {
     this.unlockAudioOnGesture();
     this.interruptIdleSecretIfNeeded(true);
 
-    if (this.sanctumDialogOpen) {
-      this.closeSanctumDialog();
+    if (this.hasOpenModal()) {
+      this.closeAnyModal();
       return;
     }
 
+    const ec = evaluateEclipsePhase(this.campaign.eclipse.cycleTime);
+
+    // 1. Recurring Mysterious NPC ("O Errante das Cinzas")
+    if (this.wandererNpc.isPlayerInRange(this.playerX, this.playerZ)) {
+      this.npcDialoguePayload = buildWandererDialogue(this.campaign, ec.isTotalEclipse);
+      this.npcResponseText = '';
+      this.npcDialogOpen = true;
+      this.combat.setBlockDesired(false);
+      this.sound.playEchoWhisper();
+      this.pushHudSnapshot(true);
+      return;
+    }
+
+    // 2. Bloodstain Recovery, Echoes of Death, or Environmental Secrets
+    const cryptOpen = this.campaign.discoveredSecrets.includes('secret-brazier-puzzle');
+    const worldPrompt = this.echoesAndSecrets.getNearestPrompt(
+      this.playerX,
+      this.playerZ,
+      this.campaign,
+      this.brazierWestLit,
+      this.brazierEastLit,
+      cryptOpen,
+      ec.isTotalEclipse,
+    );
+    if (worldPrompt) {
+      if (worldPrompt.type === 'bloodstain' && this.campaign.droppedAsh) {
+        const recovered = this.campaign.droppedAsh.amount;
+        this.campaign.ashCurrency += recovered;
+        this.campaign.droppedAsh = null;
+        this.sound.playSoulPickup();
+        this.syncWorldRenderers();
+        this.saveCampaignState();
+        this.showToast(`CINZAS RECUPERADAS · +${recovered} Cinzas`, 4.0);
+        this.pushHudSnapshot(true);
+        return;
+      }
+
+      if (worldPrompt.type === 'secret') {
+        this.handleSecretInteraction(worldPrompt.id, ec.isTotalEclipse);
+        return;
+      }
+
+      if (worldPrompt.type === 'echo') {
+        const echo = getAllVisibleEchoes(this.campaign).find((e) => e.id === worldPrompt.id);
+        if (echo) {
+          if (!this.campaign.inspectedEchoIds.includes(echo.id)) {
+            this.campaign.inspectedEchoIds.push(echo.id);
+            this.campaign.ashCurrency += 25;
+            this.saveCampaignState();
+          }
+          this.sound.playEchoWhisper();
+          this.loreDialogTitle = echo.title;
+          this.loreDialogStatus = `${echo.subtitle} · +25 Cinzas`;
+          this.loreDialogBody = echo.body;
+          this.loreDialogOpen = true;
+          this.pushHudSnapshot(true);
+          return;
+        }
+      }
+    }
+
+    // 2b. Cinzavale Services, Drawbridge Levers, Chest & Forgotten Path Lore Notes
+    const serviceTarget = this.findNearestCityOrPathTarget();
+    if (serviceTarget) {
+      if (
+        serviceTarget.kind === 'forge' ||
+        serviceTarget.kind === 'tavern' ||
+        serviceTarget.kind === 'notice_board' ||
+        serviceTarget.kind === 'instructor'
+      ) {
+        this.activeCityModal = serviceTarget.kind;
+        this.cityServiceFeedback = '';
+        this.combat.setBlockDesired(false);
+        this.sound.playRitualChime();
+        this.pushHudSnapshot(true);
+        return;
+      }
+
+      if (serviceTarget.kind === 'market') {
+        this.activeMarketStall = serviceTarget.stallId ?? 'alquimista';
+        this.activeCityModal = 'market';
+        this.cityServiceFeedback = '';
+        this.combat.setBlockDesired(false);
+        this.sound.playPurchaseCoin();
+        this.pushHudSnapshot(true);
+        return;
+      }
+
+      if (serviceTarget.kind === 'drawbridge_lever') {
+        this.campaign.drawbridgeLowered = !this.campaign.drawbridgeLowered;
+        this.sound.playDrawbridgeCreak();
+        this.saveCampaignState();
+        this.showToast(
+          this.campaign.drawbridgeLowered
+            ? 'Ponte Levadiça abaixada — passagem ao norte liberada.'
+            : 'Ponte Levadiça erguida — fosso fechado.',
+          3.5,
+        );
+        this.pushHudSnapshot(true);
+        return;
+      }
+
+      if (serviceTarget.kind === 'lore_note') {
+        const firstRead = !this.campaign.discoveredNotes.includes(serviceTarget.id);
+        if (firstRead) {
+          this.campaign.discoveredNotes.push(serviceTarget.id);
+          this.campaign.ashCurrency += 15;
+          if (this.campaign.sideQuests.rumorAccepted && !this.campaign.sideQuests.rumorCompleted) {
+            this.campaign.sideQuests.rumorCompleted = true;
+            this.campaign.ashCurrency += 45;
+          }
+          this.saveCampaignState();
+        }
+        this.sound.playEchoWhisper();
+        this.loreDialogTitle = serviceTarget.noteTitle ?? serviceTarget.label;
+        this.loreDialogStatus = firstRead
+          ? 'REGISTRO DESCOBERTO · +15 Cinzas'
+          : 'REGISTRO DE EXPEDIÇÃO';
+        this.loreDialogBody = serviceTarget.noteBody ?? '';
+        this.loreDialogOpen = true;
+        this.pushHudSnapshot(true);
+        return;
+      }
+
+      if (serviceTarget.kind === 'city_chest') {
+        if (!this.campaign.ownedItems.includes('city-alley-chest')) {
+          this.campaign.ownedItems.push('city-alley-chest');
+          this.campaign.ashCurrency += 120;
+          this.campaign.materials.iron += 1;
+          this.campaign.materials.runicShard += 1;
+          if (this.campaign.sideQuests.rumorAccepted && !this.campaign.sideQuests.rumorCompleted) {
+            this.campaign.sideQuests.rumorCompleted = true;
+            this.campaign.ashCurrency += 45;
+          }
+          this.world.cityBuilder.openAlleyChestVisual();
+          this.sound.playSecretUnlockChime();
+          this.saveCampaignState();
+          this.loreDialogTitle = 'Arca Escondida do Beco de Cinzavale';
+          this.loreDialogStatus = 'TESOURO DO DISTRITO · +120 Cinzas, +1 Ferro Negro, +1 Estilhaço';
+          this.loreDialogBody =
+            'Escondida atrás dos tonéis do beco comercial, esta arca guardava suprimentos reservados pela antiga guarda de Cinzavale antes da partida para o norte.';
+          this.loreDialogOpen = true;
+        } else {
+          this.showToast('Esta arca já foi esvaziada.', 2.4);
+        }
+        this.pushHudSnapshot(true);
+        return;
+      }
+    }
+
+    // 3. Southern City Landmarks ("Cidade de Cinzavale")
+    const cityInfo = this.world.getCityInteractionInfo(
+      this.playerX,
+      this.playerZ,
+      this.vorgrathDefeatedInCampaign,
+      ec.isTotalEclipse,
+    );
+    if (cityInfo) {
+      if (cityInfo.kind === 'bell') {
+        this.world.ringCityBell();
+        this.sound.playCityBellToll();
+      } else {
+        this.sound.playRitualChime();
+      }
+      this.loreDialogTitle = cityInfo.title;
+      this.loreDialogStatus = cityInfo.statusLabel;
+      this.loreDialogBody = cityInfo.body;
+      this.loreDialogOpen = true;
+      this.pushHudSnapshot(true);
+      return;
+    }
+
+    // 4. Northern Sanctuary ("Santuário dos Sem-Deus")
     const sanctumInfo = this.world.getSanctumInteractionInfo(
       this.playerX,
       this.playerZ,
@@ -791,6 +1663,95 @@ export class EclipseEngine {
     if (sanctumInfo.inRange) {
       this.sanctumDialogOpen = true;
       this.sound.playRitualChime();
+      this.pushHudSnapshot(true);
+    }
+  }
+
+  private handleSecretInteraction(secretId: string, isTotalEclipse: boolean): void {
+    if (secretId === 'secret-brazier-west' || secretId === 'secret-brazier-east') {
+      if (secretId === 'secret-brazier-west') this.brazierWestLit = true;
+      if (secretId === 'secret-brazier-east') this.brazierEastLit = true;
+      this.sound.playSecretUnlockChime();
+      if (this.brazierWestLit && this.brazierEastLit) {
+        if (!this.campaign.discoveredSecrets.includes('secret-brazier-puzzle')) {
+          this.campaign.discoveredSecrets.push('secret-brazier-puzzle');
+        }
+        this.world.setSecretCryptOpened(true);
+        this.showToast('SEGREDO REVELADO · A Cripta Oriental das Ruínas abriu-se!', 5.2);
+      } else {
+        this.showToast('Braseiro rúnico aceso (1/2) — Acenda o braseiro oposto!', 3.8);
+      }
+      this.syncWorldRenderers();
+      this.saveCampaignState();
+      this.pushHudSnapshot(true);
+      return;
+    }
+
+    if (secretId === 'secret-crypt-chest') {
+      if (this.campaign.collectedUniqueRewards.includes('secret_crypt_chest_reward')) return;
+      this.campaign.collectedUniqueRewards.push('secret_crypt_chest_reward');
+      if (!this.campaign.discoveredSecrets.includes('secret-crypt-chest')) {
+        this.campaign.discoveredSecrets.push('secret-crypt-chest');
+      }
+      this.campaign.ashCurrency += 300;
+      this.campaign.maxHpBonus = Math.min(80, this.campaign.maxHpBonus + 25);
+      this.combat.setMaxHpBonus(this.campaign.maxHpBonus);
+      this.combat.heal(50);
+      this.sound.playSecretUnlockChime();
+      this.syncWorldRenderers();
+      this.saveCampaignState();
+      this.loreDialogTitle = 'Arca dos Guardiões Antigos';
+      this.loreDialogStatus = 'SEGREDO ÚNICO CONQUISTADO · +300 Cinzas & +25 Vida Máx';
+      this.loreDialogBody =
+        'Dentro da cripta oculta repousava a oferenda selada dos primeiros guardiões de Cinzavale. Sua vitalidade máxima aumentou permanentemente.';
+      this.loreDialogOpen = true;
+      this.pushHudSnapshot(true);
+      return;
+    }
+
+    if (secretId === 'secret-west-shrine') {
+      if (!this.campaign.discoveredSecrets.includes('secret-west-shrine')) {
+        this.campaign.discoveredSecrets.push('secret-west-shrine');
+        this.campaign.ashCurrency += 150;
+      }
+      this.combat.heal(this.combat.maxHp);
+      this.sound.playRitualChime();
+      this.syncWorldRenderers();
+      this.saveCampaignState();
+      this.loreDialogTitle = 'Altar Abandonado do Oeste';
+      this.loreDialogStatus = 'SEGREDO ANTIGO · +150 Cinzas & Vitalidade Restaurada';
+      this.loreDialogBody =
+        'Um altar coberto de musgo guarda a memória de preces anteriores ao Eclipse. Sua seiva purificada restaura completamente suas forças.';
+      this.loreDialogOpen = true;
+      this.pushHudSnapshot(true);
+      return;
+    }
+
+    if (secretId === 'secret-eclipse-rune') {
+      if (!isTotalEclipse && !this.campaign.discoveredSecrets.includes('secret-eclipse-rune')) {
+        this.sound.playWoodCreak();
+        this.loreDialogTitle = 'Monólito Silencioso';
+        this.loreDialogStatus = 'AGUARDE O ECLIPSE TOTAL';
+        this.loreDialogBody =
+          'Entalhes circulares cercam o monólito, mas as runas permanecem escuras sob o luar pálido. Retorne quando o Sol Negro dominar o céu em Eclipse Total.';
+        this.loreDialogOpen = true;
+        this.pushHudSnapshot(true);
+        return;
+      }
+
+      if (!this.campaign.discoveredSecrets.includes('secret-eclipse-rune')) {
+        this.campaign.discoveredSecrets.push('secret-eclipse-rune');
+        this.campaign.ashCurrency += 200;
+        this.campaign.narrative.embracedEclipse = true;
+      }
+      this.sound.playEclipseShift();
+      this.syncWorldRenderers();
+      this.saveCampaignState();
+      this.loreDialogTitle = 'Runa do Sol Negro Decifrada';
+      this.loreDialogStatus = 'PROFECIA DO ECLIPSE · +200 Cinzas';
+      this.loreDialogBody =
+        'Sob a coroa rubra, as runas revelam a verdade: os deuses do Panteão foram acorrentados em biomas distintos para selar o Abismo — e cada queda rompe mais um elo.';
+      this.loreDialogOpen = true;
       this.pushHudSnapshot(true);
     }
   }
@@ -862,7 +1823,17 @@ export class EclipseEngine {
     if (this.screenState === 'title') {
       this.elapsedTime += dt;
       this.titleTourTime += dt;
-      this.world.update(dt, this.elapsedTime, 0);
+      const titleEclipse = evaluateEclipsePhase(this.campaign.eclipse.cycleTime).intensity;
+      this.world.update(dt, this.elapsedTime, 0, 0, this.campaign.drawbridgeLowered, titleEclipse);
+      this.world.updateWorldProgression(
+        dt,
+        this.elapsedTime,
+        this.vorgrathDefeatedInCampaign,
+        titleEclipse,
+        false,
+        this.playerX,
+        this.playerZ,
+      );
       this.warrior.update(0, dt, this.elapsedTime, this.combat.getSnapshot());
       this.updateTitleCamera(this.titleTourTime);
       return;
@@ -907,7 +1878,7 @@ export class EclipseEngine {
               this.camYaw,
               this.camPitch,
               this.camDist,
-              terrainHeightAt,
+              this.floorHeightAt,
               GAME_CONFIG.camera.minTerrainClearance,
             );
             this.postVictoryCutscene.start(
@@ -918,11 +1889,14 @@ export class EclipseEngine {
               },
               { x: this.vorgrathAI.x, y: arenaY, z: this.vorgrathAI.z },
               { x: this.playerX, y: this.playerY, z: this.playerZ },
+              {
+                endingVariant: resolveEndingVariant(this.campaign),
+                allowSkip: this.victoryCutsceneSeen,
+              },
             );
             this.input.setCutsceneLocked(true);
           } else {
-            this.victoryToastText = `VORGRATH PURIFICADO · Caminho norte ao ${GAME_CONFIG.landmark.name} aberto`;
-            this.victoryToastTimer = 5.5;
+            this.showToast(`VORGRATH PURIFICADO · Caminho norte ao ${GAME_CONFIG.landmark.name} aberto`, 5.5);
             this.pushHudSnapshot(true);
           }
         }
@@ -936,7 +1910,7 @@ export class EclipseEngine {
         this.camYaw,
         this.camPitch,
         this.camDist,
-        terrainHeightAt,
+        this.floorHeightAt,
         GAME_CONFIG.camera.minTerrainClearance,
       );
       const didTrigger = this.cutscene.tryTrigger(
@@ -968,6 +1942,10 @@ export class EclipseEngine {
     } else if (events.enteredStage === 'ground_rupture') {
       this.sound.playWoodCreak();
       this.vorgrath.spawnDebrisBurst(0, 0.2, 0, 28, 3.6);
+    }
+    if (events.forestBowCue) {
+      this.sound.playWoodCreak();
+      this.sound.playStoneGroan();
     }
     if (events.roarStarted) {
       this.sound.playVorgrathRoar();
@@ -1033,8 +2011,16 @@ export class EclipseEngine {
       this.sound.playAbyssClimaxRoar();
       this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.72);
     }
+    if (postRes.events.cityBellCue) {
+      this.world.ringCityBell();
+      this.sound.playCityBellToll();
+    }
+    if (postRes.events.revelationCue) {
+      this.sound.playRevelationChord();
+    }
     if (postRes.events.enteredEndingScreen) {
       this.victoryCutsceneSeen = true;
+      this.campaign.victoryCutsceneSeen = true;
       this.saveCampaignState();
       this.pushHudSnapshot(true);
     }
@@ -1042,6 +2028,7 @@ export class EclipseEngine {
 
     if (postRes.events.finished) {
       this.victoryCutsceneSeen = true;
+      this.campaign.victoryCutsceneSeen = true;
       this.saveCampaignState();
       this.sound.setCutsceneFade(1);
       this.camera.fov = GAME_CONFIG.camera.fov;
@@ -1049,8 +2036,7 @@ export class EclipseEngine {
       this.camFollowX = this.playerX;
       this.camFollowY = this.playerY + GAME_CONFIG.camera.targetOffsetY;
       this.camFollowZ = this.playerZ;
-      this.victoryToastText = `VORGRATH PURIFICADO · Caminho norte ao ${GAME_CONFIG.landmark.name} aberto`;
-      this.victoryToastTimer = 6.0;
+      this.showToast(`VORGRATH PURIFICADO · Caminho norte ao ${GAME_CONFIG.landmark.name} aberto`, 6.0);
       this.pushHudSnapshot(true);
     }
 
@@ -1067,6 +2053,30 @@ export class EclipseEngine {
     this.impactShakeBoost = Math.max(0, this.impactShakeBoost - dt * 1.45);
     this.elapsedTime += simDt;
 
+    // 3b. Dynamic Eclipse Unified Cycle Clock
+    if (!frame.isPlayingCutscene && !this.latestPostVictoryFrame.isPlaying) {
+      this.campaign.eclipse.cycleTime =
+        (this.campaign.eclipse.cycleTime + simDt) % ECLIPSE_CYCLE_DURATION;
+    }
+    const ec = evaluateEclipsePhase(this.campaign.eclipse.cycleTime);
+    if (ec.isTotalEclipse !== this.lastEclipseTotal) {
+      this.lastEclipseTotal = ec.isTotalEclipse;
+      if (ec.isTotalEclipse) {
+        this.campaign.eclipse.witnessedCount++;
+        this.sound.playEclipseShift();
+        this.showToast('ECLIPSE TOTAL · O Sol Negro desperta espectros e segredos ocultos', 5.2);
+      } else {
+        this.showToast('O Eclipse recua sob a luz lunar pálida', 3.5);
+      }
+      this.syncWorldRenderers();
+      this.saveCampaignState();
+    }
+    this.eclipseSaveTimer += simDt;
+    if (this.eclipseSaveTimer >= 6.0) {
+      this.eclipseSaveTimer = 0;
+      this.saveCampaignState();
+    }
+
     this.biomeVistas.sync(this.latestPostVictoryFrame, this.elapsedTime, simDt);
 
     const biomeAtmo = this.latestPostVictoryFrame.biomeAtmosphere;
@@ -1079,17 +2089,37 @@ export class EclipseEngine {
         this.scene.fog.density = biomeAtmo.fogDensity;
       }
     } else {
+      const eInt = ec.intensity;
+      const zone = evaluateZoneAtmosphere(this.playerZ);
+      const baseFogColor = new THREE.Color(GAME_CONFIG.atmosphere.fogHex);
+      baseFogColor.lerp(new THREE.Color(zone.fogTintHex), zone.darkness * 0.68);
+      const eclipseFogColor = new THREE.Color(0x180912);
+      baseFogColor.lerp(eclipseFogColor, eInt * 0.78);
       if (this.scene.background instanceof THREE.Color) {
-        this.scene.background.setHex(GAME_CONFIG.atmosphere.fogHex);
+        this.scene.background.copy(baseFogColor);
       }
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.setHex(GAME_CONFIG.atmosphere.fogHex);
+        this.scene.fog.color.copy(baseFogColor);
         this.scene.fog.density =
-          GAME_CONFIG.atmosphere.fogDensity + this.latestPostVictoryFrame.mistDensityBoost;
+          GAME_CONFIG.atmosphere.fogDensity * zone.fogDensityScale +
+          eInt * 0.0028 +
+          this.latestPostVictoryFrame.mistDensityBoost;
       }
+      const keyColor = new THREE.Color(GAME_CONFIG.atmosphere.keyLightHex);
+      keyColor.lerp(new THREE.Color(0xd96652), eInt * 0.65);
+      this.keyLight.color.copy(keyColor);
+      this.keyLight.intensity = GAME_CONFIG.atmosphere.keyLightIntensity * (1 - eInt * 0.24);
+      this.hemiLight.intensity = GAME_CONFIG.atmosphere.hemiIntensity * zone.ambientScale * (1 - eInt * 0.25);
     }
 
-    this.world.update(simDt, this.elapsedTime, frame.vegetationReaction);
+    this.world.update(
+      simDt,
+      this.elapsedTime,
+      frame.vegetationReaction,
+      frame.forestBowProgress,
+      this.campaign.drawbridgeLowered,
+      ec.intensity,
+    );
     this.world.updateBarricades(
       frame.barricadeFallProgress,
       frame.barricadeLanded,
@@ -1101,7 +2131,15 @@ export class EclipseEngine {
         : Math.max(frame.ruptureProgress * 0.65, frame.barricadeLanded ? 1.0 : frame.barricadeFallProgress),
       frame.roarIntensity,
     );
-    this.world.updateSanctumState(this.vorgrathDefeatedInCampaign, this.elapsedTime);
+    this.world.updateWorldProgression(
+      simDt,
+      this.elapsedTime,
+      this.vorgrathDefeatedInCampaign,
+      ec.intensity,
+      this.latestPostVictoryFrame.cityReactionActive,
+      this.playerX,
+      this.playerZ,
+    );
 
     if (events.barricadeLanded) {
       // Ensure fallen perimeter trees never trap the player
@@ -1109,14 +2147,33 @@ export class EclipseEngine {
         this.playerX,
         this.playerZ,
         GAME_CONFIG.player.collisionRadius,
-        this.world.getActiveObstacles(),
+        this.world.getActiveObstacles(this.campaign.drawbridgeLowered),
         GAME_CONFIG.worldRadius,
       );
       this.playerX = safePos.x;
       this.playerZ = safePos.z;
-      this.playerY = terrainHeightAt(this.playerX, this.playerZ);
+      this.playerY = this.floorHeightAt(this.playerX, this.playerZ);
     }
     this.sound.updateAmbientAndRumble(frame.ambientGain, frame.rumbleIntensity, dt);
+
+    // Pre-cutscene atmospheric dread cues along Caminho dos que Não Retornaram
+    if (
+      this.screenState === 'playing' &&
+      !this.hasOpenModal() &&
+      this.playerZ <= -12 &&
+      this.cutscene.currentStage === 'idle' &&
+      !this.vorgrathAI.isDead
+    ) {
+      this.presenceAudioTimer -= simDt;
+      if (this.presenceAudioTimer <= 0) {
+        this.presenceAudioTimer = 4.8 + Math.random() * 3.4;
+        const cueIdx = Math.floor(Math.random() * 4);
+        if (cueIdx === 0) this.sound.playHollowWindGust();
+        else if (cueIdx === 1) this.sound.playBranchCrack();
+        else if (cueIdx === 2) this.sound.playDistantDeepBoom();
+        else this.sound.playStoneGroan();
+      }
+    }
 
     // 4. Cutscene choreography vs live player control
     if (frame.isPlayingCutscene) {
@@ -1170,15 +2227,25 @@ export class EclipseEngine {
       this.warrior.root.rotation.y = this.playerYaw;
       this.warrior.update(0, simDt, this.elapsedTime, this.combat.getSnapshot(), 0);
 
-      this.vorgrathAI.update(simDt, this.playerX, this.playerZ, this.world.getActiveObstacles());
+      this.vorgrathAI.update(
+        simDt,
+        this.playerX,
+        this.playerZ,
+        this.world.getActiveObstacles(this.campaign.drawbridgeLowered),
+      );
       this.vorgrath.syncFromAI(this.vorgrathAI, arenaY, this.elapsedTime, simDt);
       this.vorgrath.applyPostVictoryCrackGlow(this.latestPostVictoryFrame.vorgrathCrackGlow);
       this.stoneGuardians.sync(this.ritual, this.elapsedTime, 1, simDt);
+      this.wandererNpc.update(this.elapsedTime, this.playerX, this.playerZ);
+      this.echoesAndSecrets.update(this.elapsedTime);
 
       const pose = this.postVictoryCutscene.computeCamera();
       const useMinTerrain =
         this.latestPostVictoryFrame.stage === 'vorgrath_fall' ||
-        this.latestPostVictoryFrame.stage === 'soul_birth';
+        this.latestPostVictoryFrame.stage === 'post_battle_silence' ||
+        this.latestPostVictoryFrame.stage === 'soul_birth' ||
+        this.latestPostVictoryFrame.stage === 'city_reaction' ||
+        this.latestPostVictoryFrame.stage === 'last_revelation';
       const camPosY = useMinTerrain
         ? Math.max(pose.position.y, terrainHeightAt(pose.position.x, pose.position.z) + 0.75)
         : pose.position.y;
@@ -1194,8 +2261,9 @@ export class EclipseEngine {
       this.camera.lookAt(this._camTarget);
     } else {
       // Live Gameplay Camera & Movement
+      const modalOpen = this.hasOpenModal();
       let hasLookOrZoomInput = false;
-      if (!this.sanctumDialogOpen && this.pendingEndOutcome !== 'defeat') {
+      if (!modalOpen && this.pendingEndOutcome !== 'defeat') {
         const look = this.input.state.consumeLookDelta();
         if (look.dx !== 0 || look.dy !== 0) {
           hasLookOrZoomInput = true;
@@ -1221,16 +2289,16 @@ export class EclipseEngine {
       this.camPitch = dampNumber(this.camPitch, this.targetCamPitch, GAME_CONFIG.camera.orbitDamping, dt);
       this.camDist = dampNumber(this.camDist, this.targetCamDist, GAME_CONFIG.camera.orbitDamping, dt);
 
-      const axes = this.sanctumDialogOpen
+      const axes = modalOpen
         ? { forward: 0, right: 0 }
         : this.input.state.getMoveAxes();
       const moveDir = computeCameraRelativeMoveDirection(axes, this.camYaw);
-      const hasMove = !this.sanctumDialogOpen && (moveDir.x !== 0 || moveDir.z !== 0);
+      const hasMove = !modalOpen && (moveDir.x !== 0 || moveDir.z !== 0);
       const wantsSprint =
-        !this.sanctumDialogOpen &&
+        !modalOpen &&
         (this.input.state.isKeyHeld('ShiftLeft') || this.input.state.isKeyHeld('ShiftRight'));
       const wantsBlock =
-        !this.sanctumDialogOpen &&
+        !modalOpen &&
         this.pendingEndOutcome !== 'defeat' &&
         this.input.state.isBlockingHeld();
       const aimYaw = computeCameraAimYaw(this.camYaw);
@@ -1249,13 +2317,17 @@ export class EclipseEngine {
           break;
         }
       }
+      const nearSpecterThreat =
+        this.eclipseSpecter.activeInWorld &&
+        Math.hypot(this.eclipseSpecter.x - this.playerX, this.eclipseSpecter.z - this.playerZ) <= 9.5;
       const bossInThreatRange =
         (inBossCombat &&
           !this.vorgrathAI.isDead &&
           (distToBoss <= GAME_CONFIG.player.weaponThreatHoldRange ||
             this.vorgrathAI.state === 'telegraph' ||
             this.vorgrathAI.state === 'execute')) ||
-        nearSentinelThreat;
+        nearSentinelThreat ||
+        nearSpecterThreat;
 
       this.combat.setBlockDesired(wantsBlock, aimYaw);
       const combatEv = this.combat.update(simDt, hasMove, wantsSprint, bossInThreatRange);
@@ -1263,7 +2335,11 @@ export class EclipseEngine {
         this.velY = GAME_CONFIG.player.jumpVelocity;
       }
       if (combatEv.comboAdvanced) {
-        this.sound.playSwordSwing(combatEv.comboAdvanced === 'attack_heavy');
+        if (this.combat.equippedWeaponId === 'martelo_deus_enraizado') {
+          this.sound.playHammerSwing(combatEv.comboAdvanced === 'attack_heavy');
+        } else {
+          this.sound.playSwordSwing(combatEv.comboAdvanced === 'attack_heavy');
+        }
         this.combat.targetAimYaw = aimYaw;
       }
       if (combatEv.startedSheathing) {
@@ -1275,7 +2351,7 @@ export class EclipseEngine {
         ? Math.sin(this.playerYaw) * moveDir.x + Math.cos(this.playerYaw) * moveDir.z
         : 1;
 
-      if (snap.actionState === 'dead' || snap.actionState === 'interacting' || this.sanctumDialogOpen) {
+      if (snap.actionState === 'dead' || snap.actionState === 'interacting' || modalOpen) {
         this.velX = 0;
         this.velZ = 0;
       } else if (snap.actionState === 'dodging') {
@@ -1335,7 +2411,7 @@ export class EclipseEngine {
       const nextZ = this.playerZ + this.velZ * simDt;
 
       // Combine static obstacles, active fallen exit barricades, Ruin Guardians, and Vorgrath trunk obstacle
-      const activeObstacles = this.world.getActiveObstacles();
+      const activeObstacles = this.world.getActiveObstacles(this.campaign.drawbridgeLowered);
       this.runtimeObstacles.length = 0;
       for (let i = 0; i < activeObstacles.length; i++) {
         this.runtimeObstacles.push(activeObstacles[i]);
@@ -1360,7 +2436,7 @@ export class EclipseEngine {
 
       this.playerX = resolved.x;
       this.playerZ = resolved.z;
-      const groundY = terrainHeightAt(this.playerX, this.playerZ);
+      const groundY = this.floorHeightAt(this.playerX, this.playerZ);
 
       // Vertical jump gravity & ground contact check (no double jump, real gravity)
       if (this.combat.jumpState === 'airborne') {
@@ -1441,7 +2517,7 @@ export class EclipseEngine {
             this.camYaw,
             this.camPitch,
             baseCamDist,
-            terrainHeightAt,
+            this.floorHeightAt,
             GAME_CONFIG.camera.minTerrainClearance,
           );
       const idleRes = this.idleInteraction.update(
@@ -1450,7 +2526,7 @@ export class EclipseEngine {
           screenState: this.screenState,
           introCutscenePlaying: frame.isPlayingCutscene,
           postVictoryCutscenePlaying: this.latestPostVictoryFrame.isPlaying,
-          sanctumDialogOpen: this.sanctumDialogOpen,
+          sanctumDialogOpen: modalOpen,
           bossCombatActive: inBossCombat && !this.vorgrathAI.isDead,
           nearEnemyDanger: bossInThreatRange || this.pendingEndOutcome !== null,
           combat: snap,
@@ -1507,7 +2583,103 @@ export class EclipseEngine {
         idleRes.pose,
       );
 
-      // Ruin Guardians combat & patrol updates
+      this.wandererNpc.update(this.elapsedTime, this.playerX, this.playerZ);
+      this.echoesAndSecrets.update(this.elapsedTime);
+
+      const enemyDt = simDt * ec.aggressionMultiplier;
+
+      // Golpe Telúrico shockwave AoE (Martelo do Deus Enraizado)
+      const teluric = this.combat.consumeSpecialShockwaveOrigin(
+        this.playerX,
+        this.playerZ,
+        this.playerYaw,
+      );
+      if (teluric.triggered) {
+        const impactY = terrainHeightAt(teluric.impactX, teluric.impactZ);
+        this.warrior.triggerTeluricImpact(teluric.impactX, impactY, teluric.impactZ, this.playerYaw);
+        this.sound.playTeluricSlam();
+        this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.58);
+        this.hitstopTimer = 0.065;
+
+        // AoE vs Ruin Guardians
+        const sHit = this.ritual.applyPlayerSwing(
+          teluric.impactX,
+          teluric.impactZ,
+          this.playerYaw,
+          teluric.radius + 1.2,
+          teluric.damage,
+          -1,
+        );
+        if (sHit.hitCount > 0) {
+          this.sound.playStoneHit();
+          if (sHit.killedCount > 0) {
+            this.campaign.ashCurrency += 45 * sHit.killedCount;
+            this.campaign.materials.rootCore += sHit.killedCount;
+            this.campaign.sideQuests.bountyKills += sHit.killedCount;
+            this.saveCampaignState();
+          }
+        }
+
+        // AoE vs Training Dummies
+        for (const dummy of this.world.cityBuilder.trainingDummies) {
+          if (Math.hypot(dummy.x - teluric.impactX, dummy.z - teluric.impactZ) <= teluric.radius + dummy.radius) {
+            this.world.cityBuilder.triggerDummyHit(dummy.id, teluric.impactX, teluric.impactZ);
+            this.sound.playWoodCreak();
+            this.campaign.training.dummyHits++;
+            if (
+              this.trainingSessionActive &&
+              !this.campaign.training.completed &&
+              !this.campaign.training.skipped &&
+              this.campaign.training.step === 2
+            ) {
+              this.campaign.training.step = 3;
+              this.saveCampaignState();
+            }
+          }
+        }
+
+        // AoE vs Espectro do Eclipse
+        if (this.eclipseSpecter.activeInWorld) {
+          const spDist = Math.hypot(
+            this.eclipseSpecter.x - teluric.impactX,
+            this.eclipseSpecter.z - teluric.impactZ,
+          );
+          if (spDist <= teluric.radius + this.eclipseSpecter.radius) {
+            const spRes = this.eclipseSpecter.takeDamage(teluric.damage);
+            if (spRes.applied) {
+              this.sound.playHitConfirm(true);
+              if (spRes.killed) {
+                this.handleEclipseSpecterKilled();
+              }
+            }
+          }
+        }
+
+        // AoE vs Vorgrath
+        if (inBossCombat && !this.vorgrathAI.isDead) {
+          const vDist = Math.hypot(
+            this.vorgrathAI.x - teluric.impactX,
+            this.vorgrathAI.z - teluric.impactZ,
+          );
+          if (vDist <= teluric.radius + GAME_CONFIG.boss.collisionRadius) {
+            const bossDmg = this.vorgrathAI.applyDamage(teluric.damage);
+            if (bossDmg.applied) {
+              this.vorgrath.triggerHitFlash();
+              this.sound.playHitConfirm(true);
+              if (bossDmg.phaseTriggered !== null) {
+                this.sound.playVorgrathRoar();
+                this.vorgrath.triggerSlamShockwave(0, 0);
+              }
+              if (bossDmg.killed && !this.cutscene.isBossDefeated) {
+                this.handleVorgrathKilled();
+              }
+            }
+          }
+        }
+        this.pushHudSnapshot(true);
+      }
+
+      // Standard weapon swing hit checks vs Ruin Guardians, Training Dummies & Espectro do Eclipse
       const swingWin = this.combat.getActiveSwingWindow();
       if (swingWin.active) {
         const sentinelHit = this.ritual.applyPlayerSwing(
@@ -1523,14 +2695,144 @@ export class EclipseEngine {
           this.sound.playStoneHit();
           if (sentinelHit.killedCount > 0) {
             this.sound.playSlamImpact(false);
+            this.campaign.ashCurrency += 45 * sentinelHit.killedCount;
+            this.campaign.materials.rootCore += sentinelHit.killedCount;
+            this.campaign.sideQuests.bountyKills += sentinelHit.killedCount;
+            this.saveCampaignState();
           }
           this.hitstopTimer = 0.036;
           this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.16);
+        } else {
+          // Check Training Dummies inside Cinzavale yard
+          let hitDummy = false;
+          for (const dummy of this.world.cityBuilder.trainingDummies) {
+            const ddx = dummy.x - this.playerX;
+            const ddz = dummy.z - this.playerZ;
+            const dist = Math.hypot(ddx, ddz);
+            if (dist <= swingWin.range + dummy.radius) {
+              const dot =
+                dist > 0.01
+                  ? (ddx / dist) * Math.sin(this.playerYaw) + (ddz / dist) * Math.cos(this.playerYaw)
+                  : 1;
+              if (dot >= swingWin.minDot) {
+                this.world.cityBuilder.triggerDummyHit(dummy.id, this.playerX, this.playerZ);
+                this.combat.markSwingHit();
+                this.sound.playWoodCreak();
+                this.campaign.training.dummyHits++;
+                if (
+                  this.trainingSessionActive &&
+                  !this.campaign.training.completed &&
+                  !this.campaign.training.skipped
+                ) {
+                  const isHeavy = snap.actionState === 'attack_heavy';
+                  if (this.campaign.training.step === 1 && !isHeavy) {
+                    this.campaign.training.step = 2;
+                  } else if (this.campaign.training.step === 2 && isHeavy) {
+                    this.campaign.training.step = 3;
+                  }
+                }
+                this.saveCampaignState();
+                this.hitstopTimer = 0.028;
+                this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.12);
+                hitDummy = true;
+                this.pushHudSnapshot(true);
+                break;
+              }
+            }
+          }
+
+          if (!hitDummy && this.eclipseSpecter.activeInWorld) {
+            const spHit = this.combat.consumeActiveAttackHit(
+              this.playerX,
+              this.playerZ,
+              this.playerYaw,
+              this.eclipseSpecter.x,
+              this.eclipseSpecter.z,
+              this.eclipseSpecter.radius,
+            );
+            if (spHit.hit) {
+              const res = this.eclipseSpecter.takeDamage(spHit.damage);
+              if (res.applied) {
+                this.sound.playHitConfirm(snap.actionState === 'attack_heavy' || spHit.comboStep === 3);
+                this.hitstopTimer = 0.04;
+                this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.24);
+                if (res.killed) {
+                  this.handleEclipseSpecterKilled();
+                }
+                this.pushHudSnapshot(true);
+              }
+            }
+          }
+        }
+      }
+
+      // Advance training step 0 (move inside yard) & step 3 (block posture)
+      if (
+        this.trainingSessionActive &&
+        !this.campaign.training.completed &&
+        !this.campaign.training.skipped
+      ) {
+        if (
+          this.campaign.training.step === 0 &&
+          horizontalSpeed > 0.4 &&
+          this.playerX >= 15 &&
+          this.playerX <= 36 &&
+          this.playerZ >= 54 &&
+          this.playerZ <= 76
+        ) {
+          this.campaign.training.step = 1;
+          this.saveCampaignState();
+          this.pushHudSnapshot(true);
+        } else if (this.campaign.training.step === 3 && wantsBlock) {
+          this.campaign.training.step = 4;
+          this.saveCampaignState();
+          this.pushHudSnapshot(true);
+        }
+      }
+
+      // Espectro do Eclipse Update & Incoming Hit
+      const specterUpdate = this.eclipseSpecter.update(
+        enemyDt,
+        this.elapsedTime,
+        ec.isTotalEclipse && !inBossCombat,
+        this.playerX,
+        this.playerZ,
+        snap.actionState === 'dead',
+      );
+      if (specterUpdate.attackImpactDamage > 0 && this.pendingEndOutcome === null) {
+        const hitEval = this.combat.evaluateIncomingHit(
+          specterUpdate.attackImpactDamage,
+          this.eclipseSpecter.x,
+          this.eclipseSpecter.z,
+          this.playerX,
+          this.playerZ,
+          this.playerYaw,
+          true,
+        );
+        if (hitEval.blocked) {
+          this.sound.playShieldBlock(hitEval.guardBroken);
+          if (hitEval.guardBroken) {
+            this.warrior.triggerHitFlash();
+          } else {
+            this.warrior.triggerShieldFlash();
+          }
+          if (hitEval.killed) {
+            this.triggerPlayerDeathSequence('Espectro do Eclipse');
+          }
+          this.pushHudSnapshot(true);
+        } else if (hitEval.applied) {
+          this.warrior.triggerHitFlash();
+          this.sound.playHitConfirm(true);
+          this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.36);
+          if (hitEval.killed) {
+            this.triggerPlayerDeathSequence('Espectro do Eclipse');
+          }
+          this.pushHudSnapshot(true);
         }
       }
 
       const ritualUpdate = this.ritual.update(
-        simDt,
+        enemyDt,
         this.playerX,
         this.playerZ,
         snap.isInvulnerable,
@@ -1562,7 +2864,7 @@ export class EclipseEngine {
           this.velZ += hit.knockbackZ * kbScale;
           this.impactShakeBoost = Math.max(this.impactShakeBoost, hitEval.guardBroken ? 0.36 : 0.18);
           if (hitEval.killed) {
-            this.triggerPlayerDeathSequence();
+            this.triggerPlayerDeathSequence('Sentinela das Ruínas');
           }
           this.pushHudSnapshot(true);
         } else if (hitEval.applied) {
@@ -1572,7 +2874,7 @@ export class EclipseEngine {
           this.sound.playHitConfirm(false);
           this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.34);
           if (hitEval.killed) {
-            this.triggerPlayerDeathSequence();
+            this.triggerPlayerDeathSequence('Sentinela das Ruínas');
           }
           this.pushHudSnapshot(true);
         }
@@ -1606,13 +2908,7 @@ export class EclipseEngine {
               }
 
               if (bossDmg.killed && !this.cutscene.isBossDefeated) {
-                this.cutscene.markBossDefeated();
-                this.vorgrathDefeatedInCampaign = true;
-                this.saveCampaignState();
-                this.sound.playSlamImpact(true);
-                this.sound.setCombatMusicActive(false);
-                this.pendingEndOutcome = 'victory';
-                this.endStateTimer = 2.05;
+                this.handleVorgrathKilled();
               }
               this.pushHudSnapshot(true);
             }
@@ -1620,7 +2916,7 @@ export class EclipseEngine {
         }
 
         const aiEvents = this.vorgrathAI.update(
-          simDt,
+          this.vorgrathAI.isDead ? simDt : enemyDt,
           this.playerX,
           this.playerZ,
           activeObstacles,
@@ -1680,7 +2976,7 @@ export class EclipseEngine {
             this.velZ += playerHit.knockbackZ * kbScale;
             this.impactShakeBoost = Math.max(this.impactShakeBoost, hitEval.guardBroken ? 0.45 : 0.22);
             if (hitEval.killed) {
-              this.triggerPlayerDeathSequence();
+              this.triggerPlayerDeathSequence('Vorgrath, o Deus Enraizado');
             }
             this.pushHudSnapshot(true);
           } else if (hitEval.applied) {
@@ -1693,7 +2989,7 @@ export class EclipseEngine {
             this.sound.playHitConfirm(true);
             this.impactShakeBoost = Math.max(this.impactShakeBoost, 0.46);
             if (hitEval.killed) {
-              this.triggerPlayerDeathSequence();
+              this.triggerPlayerDeathSequence('Vorgrath, o Deus Enraizado');
             }
             this.pushHudSnapshot(true);
           }
@@ -1709,7 +3005,7 @@ export class EclipseEngine {
         const orbitYaw = this.camYaw + s * 0.42;
         const camX = lerpNumber(this.deathCamStartPos.x, this.playerX + Math.sin(orbitYaw) * 3.85, s);
         const camZ = lerpNumber(this.deathCamStartPos.z, this.playerZ + Math.cos(orbitYaw) * 3.85, s);
-        const groundCam = terrainHeightAt(camX, camZ) + 0.68;
+        const groundCam = this.floorHeightAt(camX, camZ) + 0.68;
         const camY = Math.max(groundCam, lerpNumber(this.deathCamStartPos.y, this.playerY + 1.08, s));
         this.camera.position.set(camX, camY, camZ);
         this._camTarget.set(this.playerX, this.playerY + 0.32, this.playerZ);
@@ -1774,14 +3070,59 @@ export class EclipseEngine {
     }
   }
 
-  private triggerPlayerDeathSequence(): void {
+  private handleEclipseSpecterKilled(): void {
+    this.sound.playSoulPickup();
+    this.campaign.eclipse.defeatedEclipseCreature = true;
+    this.campaign.narrative.embracedEclipse = true;
+    if (!this.campaign.collectedUniqueRewards.includes('eclipse_specter_fragment')) {
+      this.campaign.collectedUniqueRewards.push('eclipse_specter_fragment');
+      this.campaign.ashCurrency += 350;
+      this.showToast('ESPECTRO DO ECLIPSE DERROTADO · +350 Cinzas e Marca do Sol Negro', 4.8);
+    }
+    this.syncWorldRenderers();
+    this.saveCampaignState();
+  }
+
+  private handleVorgrathKilled(): void {
+    this.cutscene.markBossDefeated();
+    this.vorgrathDefeatedInCampaign = true;
+    this.campaign.vorgrathDefeatedInCampaign = true;
+
+    const firstTime = !this.campaign.collectedUniqueRewards.includes('boss_vorgrath_hammer');
+    if (!this.campaign.unlockedWeapons.includes('martelo_deus_enraizado')) {
+      this.campaign.unlockedWeapons.push('martelo_deus_enraizado');
+    }
+    if (firstTime) {
+      this.campaign.collectedUniqueRewards.push('boss_vorgrath_hammer');
+      this.campaign.ashCurrency += 600;
+      this.showToast(
+        'RELÍQUIA LENDÁRIA ADQUIRIDA · Martelo do Deus Enraizado ([2] ou [Tab])',
+        5.8,
+      );
+    }
+    this.syncWorldRenderers();
+    this.saveCampaignState();
+    this.sound.playSlamImpact(true);
+    this.sound.setCombatMusicActive(false);
+    this.pendingEndOutcome = 'victory';
+    this.endStateTimer = 2.05;
+  }
+
+  private triggerPlayerDeathSequence(cause = 'Floresta Sombria'): void {
     this.interruptIdleSecretIfNeeded(false);
     if (!this.deathRecordedThisLife) {
       this.deathRecordedThisLife = true;
       this.deathCount++;
+      this.campaign.deathCount = this.deathCount;
+      recordPlayerDeathEcho(this.campaign, this.playerX, this.playerZ, cause);
+      this.syncWorldRenderers();
       this.saveCampaignState();
     }
     this.sanctumDialogOpen = false;
+    this.inventoryOpen = false;
+    this.npcDialogOpen = false;
+    this.loreDialogOpen = false;
+    this.activeCityModal = null;
     this.sound.setCombatMusicActive(false);
     this.pendingEndOutcome = 'defeat';
     this.endStateTimer = 1.65;
@@ -1795,12 +3136,12 @@ export class EclipseEngine {
   }
 
   private updateTitleCamera(t: number): void {
-    const panAngle = Math.sin(t * 0.22) * 0.36;
-    const camX = Math.sin(panAngle) * 6.8;
-    const camZ = 16.8 + Math.cos(panAngle) * 1.2;
-    const groundY = terrainHeightAt(camX, camZ);
-    this.camera.position.set(camX, Math.max(groundY + 2.2, 2.7), camZ);
-    this.camera.lookAt(0, 4.4, -18);
+    const panAngle = Math.sin(t * 0.22) * 0.42;
+    const camX = Math.sin(panAngle) * 14.0;
+    const camZ = 116.0 + Math.cos(panAngle) * 6.5;
+    const groundY = this.floorHeightAt(camX, camZ);
+    this.camera.position.set(camX, Math.max(groundY + 5.2, 5.4), camZ);
+    this.camera.lookAt(0, 4.6, 86);
   }
 
   private applyGameplayCamera(
@@ -1825,7 +3166,7 @@ export class EclipseEngine {
       this.camYaw,
       this.camPitch,
       distOverride,
-      terrainHeightAt,
+      this.floorHeightAt,
       GAME_CONFIG.camera.minTerrainClearance,
     );
     const ox = idleOverride?.active ? idleOverride.positionOffset.x : 0;
@@ -1837,12 +3178,20 @@ export class EclipseEngine {
     const sx = shakeAmt > 0 ? Math.sin(nowMs * 0.08) * shakeAmt : 0;
     const sy = shakeAmt > 0 ? Math.cos(nowMs * 0.095) * shakeAmt : 0;
 
-    const minY = terrainHeightAt(camPos.x + ox, camPos.z + oz) + 0.45;
+    const minY = this.floorHeightAt(camPos.x + ox, camPos.z + oz) + 0.45;
     this.camera.position.set(camPos.x + ox + sx, Math.max(camPos.y + oy + sy, minY), camPos.z + oz);
     this.camera.lookAt(this._camTarget);
     if (idleOverride?.active && Math.abs(idleOverride.roll) > 0.0005) {
       this.camera.rotateZ(idleOverride.roll);
     }
+  }
+
+  private resolveCurrentRegionName(): string {
+    if (this.playerZ >= 38) return 'Cidade de Cinzavale';
+    if (this.playerZ <= -160) return GAME_CONFIG.landmark.name;
+    if (this.playerZ <= -108) return 'Clareira do Deus Enraizado';
+    if (this.playerZ <= -10) return 'Caminho dos que Não Retornaram';
+    return 'Terras Exteriores — Norte do Fosso';
   }
 
   private pushHudSnapshot(force: boolean): void {
@@ -1855,8 +3204,34 @@ export class EclipseEngine {
       this.playerZ,
       this.vorgrathDefeatedInCampaign,
     );
+    const ec = evaluateEclipsePhase(this.campaign.eclipse.cycleTime);
+    const activePrompt = this.resolveActiveInteractPrompt();
     const isAnyCutscenePlaying = frame.isPlayingCutscene || postFrame.isPlaying;
     const combinedLetterbox = Math.max(frame.letterboxAmount, postFrame.letterboxAmount);
+    const equippedSpec = getWeaponSpec(this.campaign.equippedWeapon);
+
+    const weaponsCatalog: WeaponHudEntry[] = (Object.keys(WEAPONS) as WeaponId[]).map((id) => {
+      const spec = WEAPONS[id];
+      return {
+        id: spec.id,
+        name: spec.name,
+        rarity: spec.rarity,
+        subtitle: spec.subtitle,
+        description: spec.description,
+        loreQuote: spec.loreQuote,
+        unlocked: this.campaign.unlockedWeapons.includes(spec.id),
+        equipped: this.campaign.equippedWeapon === spec.id,
+        lightDamage: spec.lightDamage,
+        heavyDamage: spec.heavyDamage,
+        speedScale: spec.speedScale,
+        hasSpecialSkill: spec.hasSpecialSkill,
+        specialSkillName: spec.specialSkillName,
+        specialSkillDesc: spec.specialSkillDesc,
+        specialSkillCost: spec.specialSkillCost,
+        specialSkillCooldown: spec.specialSkillCooldown,
+        iconSvg: spec.iconSvg,
+      };
+    });
 
     document.body.dataset.playerX = this.playerX.toFixed(2);
     document.body.dataset.playerY = this.playerY.toFixed(2);
@@ -1875,6 +3250,11 @@ export class EclipseEngine {
     document.body.dataset.playerStamina = String(Math.round(this.combat.stamina));
     document.body.dataset.deathCount = String(this.deathCount);
     document.body.dataset.weaponState = combatSnap.weaponStance;
+    document.body.dataset.equippedWeapon = this.campaign.equippedWeapon;
+    document.body.dataset.ashCurrency = String(this.campaign.ashCurrency);
+    document.body.dataset.eclipsePhase = ec.phase;
+    document.body.dataset.inventoryOpen = String(this.inventoryOpen);
+    document.body.dataset.npcDialogOpen = String(this.npcDialogOpen);
     document.body.dataset.comboStep = String(combatSnap.comboStep);
     document.body.dataset.muted = String(this.sound.isMuted);
     document.body.dataset.outcome = this.outcome ?? 'none';
@@ -1925,8 +3305,12 @@ export class EclipseEngine {
         nearAltar: false,
         isChannelingRitual: false,
         ritualCompleted: true,
-        sanctumPromptVisible: sanctumInfo.inRange && !isAnyCutscenePlaying && this.pendingEndOutcome !== 'defeat',
-        sanctumPromptText: sanctumInfo.promptText,
+        sanctumPromptVisible:
+          Boolean(activePrompt) &&
+          !isAnyCutscenePlaying &&
+          this.pendingEndOutcome !== 'defeat' &&
+          !this.hasOpenModal(),
+        sanctumPromptText: activePrompt?.promptText ?? sanctumInfo.promptText,
         sanctumDialogOpen: this.sanctumDialogOpen,
         sanctumTitle: sanctumInfo.title,
         sanctumStatusLabel: sanctumInfo.statusLabel,
@@ -1939,54 +3323,78 @@ export class EclipseEngine {
         endingReveal: postFrame.endingReveal,
         idleSecretActive: this.idleInteraction.isActive,
         idleSecretStage: this.idleInteraction.currentStage,
+        ashCurrency: this.campaign.ashCurrency,
+        droppedAshAmount: this.campaign.droppedAsh?.amount ?? 0,
+        equippedWeaponId: equippedSpec.id,
+        equippedWeaponName: equippedSpec.name,
+        equippedWeaponRarity: equippedSpec.rarity,
+        equippedWeaponIconSvg: equippedSpec.iconSvg,
+        hasSpecialSkill: equippedSpec.hasSpecialSkill,
+        specialSkillName: equippedSpec.specialSkillName,
+        specialCooldown: combatSnap.specialCooldown,
+        specialMaxCooldown: combatSnap.specialMaxCooldown,
+        inventoryOpen: this.inventoryOpen,
+        weaponsCatalog,
+        unlockedWeaponCount: this.campaign.unlockedWeapons.length,
+        discoveredSecretsCount: this.campaign.discoveredSecrets.length,
+        totalSecretsCount: 5,
+        inspectedEchoesCount: this.campaign.inspectedEchoIds.length,
+        questStage: this.campaign.npc.questStage,
+        eclipsePhaseLabel: ec.phaseLabel,
+        eclipseIntensity: ec.intensity,
+        isTotalEclipse: ec.isTotalEclipse,
+        eclipseSpecterActive: this.eclipseSpecter.activeInWorld,
+        eclipseSpecterHp: this.eclipseSpecter.hp,
+        eclipseSpecterMaxHp: this.eclipseSpecter.maxHp,
+        npcDialogOpen: this.npcDialogOpen,
+        npcDialogue: this.npcDialoguePayload,
+        npcResponseText: this.npcResponseText,
+        loreDialogOpen: this.loreDialogOpen,
+        loreDialogTitle: this.loreDialogTitle,
+        loreDialogStatus: this.loreDialogStatus,
+        loreDialogBody: this.loreDialogBody,
+        revelationSubtitle: postFrame.revelationSubtitle,
+        canSkipPostVictoryCutscene: postFrame.canSkip,
+        currentRegionName: this.resolveCurrentRegionName(),
+        equippedWeaponLevel: this.campaign.weaponLevels[this.campaign.equippedWeapon] ?? 0,
+        armorTier: this.campaign.armorTier,
+        healFlasks: this.campaign.healFlasks,
+        maxHealFlasks: this.campaign.maxHealFlasks,
+        buffElixirs: this.campaign.buffElixirs,
+        materials: { ...this.campaign.materials },
+        ownedItems: [...this.campaign.ownedItems],
+        cityServiceModal: this.activeCityModal,
+        activeMarketStall: this.activeMarketStall,
+        cityServiceFeedback: this.cityServiceFeedback,
+        forgeQuote: getForgeWeaponQuote(this.campaign, this.campaign.equippedWeapon),
+        drawbridgeLowered: this.campaign.drawbridgeLowered,
+        bountyAccepted: this.campaign.sideQuests.bountyAccepted,
+        bountyKills: this.campaign.sideQuests.bountyKills,
+        bountyCompleted: this.campaign.sideQuests.bountyCompleted,
+        rumorAccepted: this.campaign.sideQuests.rumorAccepted,
+        rumorCompleted: this.campaign.sideQuests.rumorCompleted,
+        trainingActive:
+          this.trainingSessionActive &&
+          !this.campaign.training.completed &&
+          !this.campaign.training.skipped,
+        trainingStep: this.campaign.training.step,
+        trainingTitle: TRAINING_STEPS[this.campaign.training.step]?.title ?? '',
+        trainingPrompt: TRAINING_STEPS[this.campaign.training.step]?.prompt ?? '',
+        trainingCompleted: this.campaign.training.completed,
+        trainingSkipped: this.campaign.training.skipped,
       });
     }
   }
 
-  private loadCampaignState(): {
-    deathCount: number;
-    vorgrathDefeatedInCampaign: boolean;
-    victoryCutsceneSeen: boolean;
-  } {
-    try {
-      if (typeof localStorage === 'undefined') {
-        return { deathCount: 0, vorgrathDefeatedInCampaign: false, victoryCutsceneSeen: false };
-      }
-      const raw = localStorage.getItem('eclipse_reino_sem_deus_campaign_v1');
-      if (!raw) {
-        return { deathCount: 0, vorgrathDefeatedInCampaign: false, victoryCutsceneSeen: false };
-      }
-      const parsed = JSON.parse(raw) as {
-        deathCount?: unknown;
-        vorgrathDefeatedInCampaign?: unknown;
-        victoryCutsceneSeen?: unknown;
-      };
-      const deathCount =
-        typeof parsed.deathCount === 'number' && Number.isFinite(parsed.deathCount) && parsed.deathCount >= 0
-          ? Math.floor(parsed.deathCount)
-          : 0;
-      const vorgrathDefeatedInCampaign = parsed.vorgrathDefeatedInCampaign === true;
-      const victoryCutsceneSeen = parsed.victoryCutsceneSeen === true;
-      return { deathCount, vorgrathDefeatedInCampaign, victoryCutsceneSeen };
-    } catch {
-      return { deathCount: 0, vorgrathDefeatedInCampaign: false, victoryCutsceneSeen: false };
-    }
+  private loadCampaignState(): CampaignSaveState {
+    return loadCampaignState();
   }
 
   private saveCampaignState(): void {
-    try {
-      if (typeof localStorage === 'undefined') return;
-      localStorage.setItem(
-        'eclipse_reino_sem_deus_campaign_v1',
-        JSON.stringify({
-          deathCount: this.deathCount,
-          vorgrathDefeatedInCampaign: this.vorgrathDefeatedInCampaign,
-          victoryCutsceneSeen: this.victoryCutsceneSeen,
-        }),
-      );
-    } catch {
-      // Ignore storage quota / restricted iframe errors gracefully
-    }
+    this.campaign.deathCount = this.deathCount;
+    this.campaign.vorgrathDefeatedInCampaign = this.vorgrathDefeatedInCampaign;
+    this.campaign.victoryCutsceneSeen = this.victoryCutsceneSeen;
+    saveCampaignState(this.campaign);
   }
 
   dispose(): void {
@@ -2000,6 +3408,9 @@ export class EclipseEngine {
     this.input.dispose();
     this.sound.dispose();
     this.biomeVistas.dispose();
+    this.wandererNpc.dispose();
+    this.echoesAndSecrets.dispose();
+    this.eclipseSpecter.dispose();
     this.stoneGuardians.dispose();
     this.vorgrath.dispose();
     this.warrior.dispose();

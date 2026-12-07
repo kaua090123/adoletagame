@@ -119,13 +119,25 @@ export interface GameConfig {
     readonly x: number;
     readonly z: number;
   };
+  readonly city: {
+    readonly name: string;
+    readonly x: number;
+    readonly z: number;
+    readonly radius: number;
+  };
+  readonly moat: {
+    readonly z: number;
+    readonly halfDepth: number;
+    readonly halfWidth: number;
+    readonly bridgeHalfWidth: number;
+  };
 }
 
 export const GAME_CONFIG: GameConfig = {
   title: 'ECLIPSE',
   subtitle: 'O Reino Sem Deus',
-  regionName: 'A Marca da Cinza',
-  worldRadius: 68,
+  regionName: 'Cidade de Cinzavale',
+  worldRadius: 235,
   player: {
     walkSpeed: 4.8,
     runSpeed: 7.4,
@@ -135,7 +147,7 @@ export const GAME_CONFIG: GameConfig = {
     turnSpeed: 16,
     collisionRadius: 0.45,
     spawnX: 0,
-    spawnZ: 10,
+    spawnZ: 118,
     spawnYaw: Math.PI,
     maxHp: 100,
     maxStamina: 115,
@@ -172,7 +184,7 @@ export const GAME_CONFIG: GameConfig = {
   camera: {
     fov: 54,
     near: 0.1,
-    far: 340,
+    far: 760,
     defaultYaw: 0,
     defaultPitch: 0.19,
     defaultDistance: 5.8,
@@ -193,7 +205,7 @@ export const GAME_CONFIG: GameConfig = {
     skyTopHex: 0x0b0e18,
     skyHorizonHex: 0x1b2130,
     fogHex: 0x181d2b,
-    fogDensity: 0.0112,
+    fogDensity: 0.0085,
     keyLightHex: 0xd8c3a5,
     keyLightIntensity: 1.98,
     hemiSkyHex: 0x526487,
@@ -208,9 +220,9 @@ export const GAME_CONFIG: GameConfig = {
     epithet: 'O INVENCÍVEL',
     fullName: 'VORGRATH — O DEUS ENRAIZADO, O INVENCÍVEL',
     arenaX: 0,
-    arenaZ: -26,
-    arenaRadius: 15.5,
-    triggerRadius: 13.0,
+    arenaZ: -134,
+    arenaRadius: 22.5,
+    triggerRadius: 17.0,
     maxHp: 560,
     collisionRadius: 2.25,
     phase2HpRatio: 0.65,
@@ -219,6 +231,18 @@ export const GAME_CONFIG: GameConfig = {
   landmark: {
     name: 'Santuário dos Sem-Deus',
     x: 0,
-    z: -54,
+    z: -182,
+  },
+  city: {
+    name: 'Cidade de Cinzavale',
+    x: 0,
+    z: 100,
+    radius: 62,
+  },
+  moat: {
+    z: 38,
+    halfDepth: 5.2,
+    halfWidth: 72,
+    bridgeHalfWidth: 4.0,
   },
 };

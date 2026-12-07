@@ -16,6 +16,13 @@ export interface Vec3 {
   z: number;
 }
 
+export interface ZoneAtmosphereProfile {
+  darkness: number; // 0 (Cinzavale) -> 1 (Clearing / Deep Path)
+  fogDensityScale: number;
+  ambientScale: number;
+  fogTintHex: number;
+}
+
 export function clampNumber(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -124,43 +131,112 @@ export function computeCameraRelativeMoveDirection(
 }
 
 /**
- * Continuous heightfield for "A Marca da Cinza" and Vorgrath's forest clearing at (0, -26).
+ * Centerline of the winding "Caminho dos que Não Retornaram" between z = -10 and z = -108.
+ */
+export function forgottenPathCenterX(z: number): number {
+  if (z >= -10) return Math.sin(z * 0.04) * 1.4;
+  if (z <= -108) return 0;
+  const t = clampNumber((-z - 10) / 98, 0, 1);
+  const env = Math.sin(t * Math.PI);
+  return Math.sin(z * 0.062) * 7.2 * env;
+}
+
+/**
+ * Continuous heightfield for Cinzavale, Moat, Caminho dos que Não Retornaram,
+ * Vorgrath's far clearing at (0, -134), and Santuário at (0, -182).
  */
 export function terrainHeightAt(x: number, z: number): number {
-  const distFromSpawn = Math.hypot(x - 0, z - 10);
-  const plazaBlend = clampNumber((distFromSpawn - 5.5) / 5.5, 0, 1);
+  // 1. Massive Cinzavale plateau around (0, 100) keeping 56m+ interior flat for walkable streets & interiors
+  const distFromCityX = Math.abs(x - GAME_CONFIG.city.x);
+  const distFromCityZ = Math.abs(z - GAME_CONFIG.city.z);
+  const boxDistCity = Math.max(distFromCityX - 58, distFromCityZ - 58, 0);
+  const cityFlatBlend = clampNumber(boxDistCity / 12, 0, 1);
 
-  // Forest clearing plateau around (0, -26) so Vorgrath emergence & combat arena stay clean and flat
+  // 2. Northern Moat recessed trench at z = 38 across the city front (so water visibly flows under the drawbridge)
+  const moatZDist = Math.abs(z - GAME_CONFIG.moat.z);
+  const moatXBlend = 1 - smoothstep(GAME_CONFIG.moat.halfWidth - 4, GAME_CONFIG.moat.halfWidth + 4, Math.abs(x));
+  const moatZBlend = 1 - smoothstep(GAME_CONFIG.moat.halfDepth - 1.4, GAME_CONFIG.moat.halfDepth + 1.5, moatZDist);
+  const moatRecess = moatXBlend * moatZBlend * 1.85;
+
+  // 3. Vorgrath clearing plateau around (0, -134)
   const distFromClearing = Math.hypot(x - GAME_CONFIG.boss.arenaX, z - GAME_CONFIG.boss.arenaZ);
-  const clearingFlatBlend = clampNumber((distFromClearing - 11.5) / 5.0, 0, 1);
+  const clearingFlatBlend = clampNumber((distFromClearing - 23.0) / 8.0, 0, 1);
 
-  // Stone road corridor from z = 14 to z = -15
-  const roadHalfWidth = 3.6;
-  const distFromRoadCenter = Math.abs(x - Math.sin(z * 0.08) * 1.4);
-  const roadBlend = clampNumber((distFromRoadCenter - roadHalfWidth) / 4.0, 0, 1);
+  // 4. Outskirts road (z = 32..-10) & winding Caminho dos que Não Retornaram (z = -10..-108)
+  const roadCenterX = forgottenPathCenterX(z);
+  const distFromRoadCenter = Math.abs(x - roadCenterX);
+  const isGorge = z <= -10 && z >= -108;
+  const roadHalfWidth = isGorge ? 5.2 : 4.2;
+  const roadBlend = clampNumber((distFromRoadCenter - roadHalfWidth) / 5.5, 0, 1);
 
-  // Gentle rise toward the northern ridge / forest clearing
-  const northSlope = clampNumber((-z - 8) / 44, 0, 1) * 1.65;
+  // Natural ridge crest near z = -22..-42 & gorge flanks hiding Vorgrath's clearing from Cinzavale
+  const gorgeWallEnv =
+    z < -12 && z > -108
+      ? Math.sin(clampNumber((-z - 12) / 96, 0, 1) * Math.PI)
+      : 0;
+  const gorgeFlankBanks = gorgeWallEnv * smoothstep(6.2, 19.5, distFromRoadCenter) * 4.4;
 
-  // Rolling dark fantasy moor undulations outside flat plazas & road
+  // Horizon crest ridge around z = -34 so the far clearing is screened from the city gatehouse
+  const sightScreenRidge =
+    Math.exp(-Math.pow((z + 34) / 14, 2)) * (0.95 + roadBlend * 1.45);
+
+  // Gradual ascent toward the northern mountains and clearing
+  const northSlope = clampNumber((-z - 14) / 130, 0, 1) * 2.2;
+
+  // Undulating dark fantasy moorland hills outside flat city, road & clearing
   const hills =
-    (Math.sin(x * 0.095) * Math.cos(z * 0.09) * 1.1 +
-      Math.sin(x * 0.21 + 1.1) * Math.sin(z * 0.17 - 0.5) * 0.42) *
-    plazaBlend *
+    (Math.sin(x * 0.065) * Math.cos(z * 0.062) * 1.45 +
+      Math.sin(x * 0.16 + 1.1) * Math.sin(z * 0.14 - 0.5) * 0.55) *
+    cityFlatBlend *
     clearingFlatBlend *
-    (0.25 + 0.75 * roadBlend);
+    (0.18 + 0.82 * roadBlend);
 
-  // Outer perimeter natural ridge beyond worldRadius - 8
+  // Outer perimeter natural mountain rim beyond worldRadius - 14
   const radialDist = Math.hypot(x, z);
-  const rimStart = GAME_CONFIG.worldRadius - 8;
-  const rimT = clampNumber((radialDist - rimStart) / 14, 0, 1);
-  const rimHeight = rimT * rimT * 8.5;
+  const rimStart = GAME_CONFIG.worldRadius - 14;
+  const rimT = clampNumber((radialDist - rimStart) / 18, 0, 1);
+  const rimHeight = rimT * rimT * 11.5;
 
-  // Sanctum dais plateau near (0, -54)
+  // Sanctum dais plateau near (0, -182)
   const distToSanctum = Math.hypot(x - GAME_CONFIG.landmark.x, z - GAME_CONFIG.landmark.z);
-  const daisPlateau = (1 - clampNumber((distToSanctum - 7.5) / 5, 0, 1)) * 0.65;
+  const daisPlateau = (1 - clampNumber((distToSanctum - 11.5) / 6.5, 0, 1)) * 0.95;
 
-  return northSlope + hills + rimHeight + daisPlateau;
+  return Math.max(
+    -2.2,
+    northSlope + hills + gorgeFlankBanks + sightScreenRidge + rimHeight + daisPlateau - moatRecess,
+  );
+}
+
+/**
+ * Effective walkable floor height accounting for the raised wooden Drawbridge deck over the recessed moat.
+ */
+export function surfaceHeightAt(x: number, z: number, drawbridgeLowered = true): number {
+  const baseH = terrainHeightAt(x, z);
+  if (
+    drawbridgeLowered &&
+    Math.abs(x) <= GAME_CONFIG.moat.bridgeHalfWidth + 0.15 &&
+    Math.abs(z - GAME_CONFIG.moat.z) <= GAME_CONFIG.moat.halfDepth + 0.9
+  ) {
+    return Math.max(baseH, 0.22);
+  }
+  return baseH;
+}
+
+/**
+ * Progressive atmospheric profile along the northward journey:
+ * Cinzavale (calm amber/slate) -> Caminho dos que Não Retornaram (oppressive shadow & mist) -> Clearing (heavy dread).
+ */
+export function evaluateZoneAtmosphere(z: number): ZoneAtmosphereProfile {
+  const pathProgress = smoothstep(8, -112, z);
+  const clearingBoost = smoothstep(-106, -128, z) * 0.18;
+  const darkness = clampNumber(pathProgress * 0.82 + clearingBoost, 0, 1);
+
+  return {
+    darkness,
+    fogDensityScale: lerpNumber(0.88, 1.88, darkness),
+    ambientScale: lerpNumber(1.06, 0.48, darkness),
+    fogTintHex: darkness > 0.55 ? 0x0e121b : 0x181d2b,
+  };
 }
 
 /**
@@ -180,9 +256,11 @@ export function resolveCircleObstacles(
     for (let i = 0; i < obstacles.length; i++) {
       const obs = obstacles[i];
       if (obs.kind === 'circle') {
-        const dx = px - obs.x;
-        const dz = pz - obs.z;
         const minDist = actorRadius + obs.radius;
+        const dx = px - obs.x;
+        if (dx > minDist || dx < -minDist) continue;
+        const dz = pz - obs.z;
+        if (dz > minDist || dz < -minDist) continue;
         const distSq = dx * dx + dz * dz;
 
         if (distSq < minDist * minDist) {
@@ -196,6 +274,11 @@ export function resolveCircleObstacles(
           }
         }
       } else {
+        const marginX = obs.halfWidth + actorRadius;
+        if (px > obs.x + marginX || px < obs.x - marginX) continue;
+        const marginZ = obs.halfDepth + actorRadius;
+        if (pz > obs.z + marginZ || pz < obs.z - marginZ) continue;
+
         const closestX = clampNumber(px, obs.x - obs.halfWidth, obs.x + obs.halfWidth);
         const closestZ = clampNumber(pz, obs.z - obs.halfDepth, obs.z + obs.halfDepth);
         const dx = px - closestX;
@@ -261,8 +344,6 @@ export function computeCameraPosition(
 
 /**
  * Computes the character facing yaw corresponding to the camera's forward look direction on XZ.
- * Character forward vector in world space is (sin(yaw), cos(yaw));
- * Camera forward vector in world space is (-sin(camYaw), -cos(camYaw)).
  */
 export function computeCameraAimYaw(cameraYaw: number): number {
   return normalizeAngle(Math.atan2(-Math.sin(cameraYaw), -Math.cos(cameraYaw)));
@@ -281,11 +362,17 @@ export function pointHitsObstacle(
   for (let i = 0; i < obstacles.length; i++) {
     const obs = obstacles[i];
     if (obs.kind === 'circle') {
-      const dx = x - obs.x;
-      const dz = z - obs.z;
       const minDist = actorRadius + obs.radius;
+      const dx = x - obs.x;
+      if (dx > minDist || dx < -minDist) continue;
+      const dz = z - obs.z;
+      if (dz > minDist || dz < -minDist) continue;
       if (dx * dx + dz * dz < minDist * minDist) return true;
     } else {
+      const marginX = obs.halfWidth + actorRadius;
+      if (x > obs.x + marginX || x < obs.x - marginX) continue;
+      const marginZ = obs.halfDepth + actorRadius;
+      if (z > obs.z + marginZ || z < obs.z - marginZ) continue;
       const cx = clampNumber(x, obs.x - obs.halfWidth, obs.x + obs.halfWidth);
       const cz = clampNumber(z, obs.z - obs.halfDepth, obs.z + obs.halfDepth);
       const dx = x - cx;
@@ -297,8 +384,7 @@ export function pointHitsObstacle(
 }
 
 /**
- * Steers a 2D circle smoothly around obstacles toward (targetX, targetZ) without teleporting
- * or walking straight through solid geometry.
+ * Steers a 2D circle smoothly around obstacles toward (targetX, targetZ).
  */
 export function steerAroundObstacles(
   fromX: number,
@@ -399,4 +485,3 @@ export function steerAroundObstacles(
     chosenSign: bestSign,
   };
 }
-

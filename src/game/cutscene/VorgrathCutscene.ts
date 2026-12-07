@@ -4,6 +4,7 @@ import { clampNumber, lerpNumber, smoothstep, type Vec3 } from '../math';
 export type CutsceneStage =
   | 'idle'
   | 'forest_silence'
+  | 'forest_trees_bow'
   | 'sapling_awakens'
   | 'ground_rupture'
   | 'giant_reveal'
@@ -17,6 +18,7 @@ export type CutsceneStage =
 export const CUTSCENE_STAGE_ORDER: readonly CutsceneStage[] = [
   'idle',
   'forest_silence',
+  'forest_trees_bow',
   'sapling_awakens',
   'ground_rupture',
   'giant_reveal',
@@ -30,11 +32,12 @@ export const CUTSCENE_STAGE_ORDER: readonly CutsceneStage[] = [
 
 export const STAGE_DURATIONS: Record<Exclude<CutsceneStage, 'idle' | 'combat_active'>, number> = {
   forest_silence: 2.0,
-  sapling_awakens: 3.5,
+  forest_trees_bow: 2.2,
+  sapling_awakens: 3.4,
   ground_rupture: 2.4,
-  giant_reveal: 4.6,
-  full_awakening: 2.9,
-  arena_closure: 3.4,
+  giant_reveal: 4.5,
+  full_awakening: 3.1,
+  arena_closure: 3.3,
   cinematic_slam: 1.55,
   title_card: 3.45,
   return_to_player: 1.2,
@@ -75,6 +78,8 @@ export interface CutsceneFrameState {
   roarIntensity: number;
   /** Tree sway strength from Vorgrath's roar */
   vegetationReaction: number;
+  /** Phase 2 asymmetrical bowing of nearby clearing trees toward Vorgrath 0..1 */
+  forestBowProgress: number;
   /** Arena closure sequence progress 0..1 */
   arenaClosureProgress: number;
   /** Vorgrath double-arm channel & ground slam during arena_closure 0..1 */
@@ -115,6 +120,7 @@ export class VorgrathCutsceneController {
   private channelFiredThisRun = false;
   private barricadeSlamFiredThisRun = false;
   private barricadeLandedThisRun = false;
+  private forestBowFiredThisRun = false;
   private titleBeat2Fired = false;
   private titleBeat3Fired = false;
 
@@ -184,6 +190,7 @@ export class VorgrathCutsceneController {
     this.channelFiredThisRun = false;
     this.barricadeSlamFiredThisRun = false;
     this.barricadeLandedThisRun = false;
+    this.forestBowFiredThisRun = false;
     this.titleBeat2Fired = false;
     this.titleBeat3Fired = false;
     return true;
@@ -215,6 +222,7 @@ export class VorgrathCutsceneController {
     this.roarFiredThisRun = false;
     this.channelFiredThisRun = false;
     this.barricadeSlamFiredThisRun = false;
+    this.forestBowFiredThisRun = false;
     this.titleBeat2Fired = false;
     this.titleBeat3Fired = false;
     this.stageElapsed = 0;
@@ -238,6 +246,7 @@ export class VorgrathCutsceneController {
     frame: CutsceneFrameState;
     events: {
       enteredStage: CutsceneStage | null;
+      forestBowCue: boolean;
       roarStarted: boolean;
       channelStarted: boolean;
       barricadeSlam: boolean;
@@ -250,6 +259,7 @@ export class VorgrathCutsceneController {
   } {
     const dt = Math.max(0, Math.min(rawDt, 0.05));
     let enteredStage: CutsceneStage | null = null;
+    let forestBowCue = false;
     let roarStarted = false;
     let channelStarted = false;
     let barricadeSlam = false;
@@ -262,6 +272,11 @@ export class VorgrathCutsceneController {
     if (this.stage !== 'idle' && this.stage !== 'combat_active') {
       const duration = STAGE_DURATIONS[this.stage];
       this.stageElapsed += dt;
+
+      if (this.stage === 'forest_trees_bow' && !this.forestBowFiredThisRun && this.stageElapsed >= 0.18) {
+        this.forestBowFiredThisRun = true;
+        forestBowCue = true;
+      }
 
       if (this.stage === 'full_awakening' && !this.roarFiredThisRun && this.stageElapsed >= 1.05) {
         this.roarFiredThisRun = true;
@@ -316,6 +331,7 @@ export class VorgrathCutsceneController {
       frame: this.getFrameState(),
       events: {
         enteredStage,
+        forestBowCue,
         roarStarted,
         channelStarted,
         barricadeSlam,
@@ -359,18 +375,19 @@ export class VorgrathCutsceneController {
     const giantBuried =
       this.stage === 'idle' ||
       this.stage === 'forest_silence' ||
+      this.stage === 'forest_trees_bow' ||
       this.stage === 'sapling_awakens';
 
     let emergenceProgress = 0;
     if (this.stage === 'ground_rupture') {
-      emergenceProgress = smoothstep(0.45, 1.0, p) * 0.16;
+      emergenceProgress = smoothstep(0.38, 1.0, p) * 0.18;
     } else if (this.stage === 'giant_reveal') {
-      emergenceProgress = lerpNumber(0.16, 1.0, smoothstep(0.05, 0.95, p));
+      emergenceProgress = lerpNumber(0.18, 1.0, smoothstep(0.05, 0.95, p));
     } else if (!giantBuried) {
       emergenceProgress = 1.0;
     }
 
-    // 4. Sapling awakening sub-stages (normal tree -> bark splits -> eyes glow -> arms emerge -> lunge)
+    // 4. Disguised colossal tree awakening sub-stages (normal tree -> bark splits -> fissures/eyes -> arms -> continuous morph)
     let saplingAwakenProgress = 0;
     let saplingBarkOpen = 0;
     let saplingEyesGlow = 0;
@@ -397,8 +414,25 @@ export class VorgrathCutsceneController {
       ruptureProgress = smoothstep(0.58, 1.0, p) * 0.25;
     } else if (this.stage === 'ground_rupture') {
       ruptureProgress = lerpNumber(0.25, 1.0, smoothstep(0, 0.85, p));
-    } else if (this.stage !== 'idle' && this.stage !== 'forest_silence') {
+    } else if (
+      this.stage !== 'idle' &&
+      this.stage !== 'forest_silence' &&
+      this.stage !== 'forest_trees_bow'
+    ) {
       ruptureProgress = 1.0;
+    }
+
+    // 5b. Phase 2 surrounding trees bowing asymmetrically inward toward Vorgrath
+    let forestBowProgress = 0;
+    if (this.stage === 'forest_trees_bow') {
+      forestBowProgress = smoothstep(0.08, 0.92, p);
+    } else if (
+      this.stage === 'sapling_awakens' ||
+      this.stage === 'ground_rupture' ||
+      this.stage === 'giant_reveal' ||
+      this.stage === 'full_awakening'
+    ) {
+      forestBowProgress = 1.0 - smoothstep(0.2, 0.95, this.stage === 'full_awakening' ? p : 0);
     }
 
     // 6. Arena closure (Stage C: Vorgrath raises arms, slams ground, perimeter trees uproot & crash across exits)
@@ -424,9 +458,15 @@ export class VorgrathCutsceneController {
     // 7. Camera shake & rumble
     let cameraShake = 0;
     let rumbleIntensity = 0;
-    if (this.stage === 'sapling_awakens') {
-      cameraShake = smoothstep(0.65, 1.0, p) * 0.14;
-      rumbleIntensity = smoothstep(0.55, 1.0, p) * 0.25;
+    if (this.stage === 'forest_silence') {
+      cameraShake = smoothstep(0.55, 1.0, p) * 0.06;
+      rumbleIntensity = smoothstep(0.5, 1.0, p) * 0.14;
+    } else if (this.stage === 'forest_trees_bow') {
+      cameraShake = 0.07 + 0.06 * Math.sin(p * Math.PI);
+      rumbleIntensity = 0.22;
+    } else if (this.stage === 'sapling_awakens') {
+      cameraShake = smoothstep(0.65, 1.0, p) * 0.16;
+      rumbleIntensity = smoothstep(0.45, 1.0, p) * 0.35;
     } else if (this.stage === 'ground_rupture') {
       cameraShake = 0.35 + 0.35 * Math.sin(p * Math.PI);
       rumbleIntensity = 0.85;
@@ -513,6 +553,7 @@ export class VorgrathCutsceneController {
       eyeGlow,
       roarIntensity,
       vegetationReaction,
+      forestBowProgress,
       arenaClosureProgress,
       barricadeChannel,
       barricadeFallProgress,
@@ -546,34 +587,51 @@ export class VorgrathCutsceneController {
 
     switch (this.stage) {
       case 'forest_silence': {
-        // Glide from player's shoulder toward the clearing and the ordinary small tree
+        // Phase 1: Glide toward the towering disguised ancient tree in dead hush
         const pos = {
-          x: lerpNumber(this.savedGameplayCamera.position.x, ax + 3.0, s),
-          y: lerpNumber(this.savedGameplayCamera.position.y, arenaGroundY + 2.35, s),
-          z: lerpNumber(this.savedGameplayCamera.position.z, az + 11.2, s),
+          x: lerpNumber(this.savedGameplayCamera.position.x, ax + 4.4, s),
+          y: lerpNumber(this.savedGameplayCamera.position.y, arenaGroundY + 2.8, s),
+          z: lerpNumber(this.savedGameplayCamera.position.z, az + 14.5, s),
         };
         const look = {
           x: lerpNumber(this.savedGameplayCamera.lookAt.x, ax, s),
-          y: lerpNumber(this.savedGameplayCamera.lookAt.y, arenaGroundY + 1.4, s),
+          y: lerpNumber(this.savedGameplayCamera.lookAt.y, arenaGroundY + 3.2, s),
           z: lerpNumber(this.savedGameplayCamera.lookAt.z, az, s),
         };
-        return { position: pos, lookAt: look, fov: lerpNumber(54, 48, s) };
+        return { position: pos, lookAt: look, fov: lerpNumber(54, 52, s) };
       }
 
-      case 'sapling_awakens': {
-        // Push closer onto the small tree as its bark splits, eyes ignite, arms grow, and it lunges
+      case 'forest_trees_bow': {
+        // Phase 2: Pull wide & slightly high to frame surrounding clearing trees bowing asymmetrically toward center
         return {
           position: {
-            x: lerpNumber(ax + 3.0, ax + 1.65, s),
-            y: lerpNumber(arenaGroundY + 2.35, arenaGroundY + 1.48, s),
-            z: lerpNumber(az + 11.2, az + 5.0, s),
+            x: lerpNumber(ax + 4.4, ax - 7.8, s),
+            y: lerpNumber(arenaGroundY + 2.8, arenaGroundY + 4.6, s),
+            z: lerpNumber(az + 14.5, az + 17.8, s),
           },
           lookAt: {
             x: ax,
-            y: lerpNumber(arenaGroundY + 1.4, arenaGroundY + 1.32, s),
+            y: lerpNumber(arenaGroundY + 3.2, arenaGroundY + 3.6, s),
             z: az,
           },
-          fov: lerpNumber(48, 41, s),
+          fov: lerpNumber(52, 62, s),
+        };
+      }
+
+      case 'sapling_awakens': {
+        // Phase 3a: Push into the colossal disguised tree as bark splits, sap glows, and roots break soil
+        return {
+          position: {
+            x: lerpNumber(ax - 7.8, ax + 2.4, s),
+            y: lerpNumber(arenaGroundY + 4.6, arenaGroundY + 2.6, s),
+            z: lerpNumber(az + 17.8, az + 8.6, s),
+          },
+          lookAt: {
+            x: ax,
+            y: lerpNumber(arenaGroundY + 3.6, arenaGroundY + 2.9, s),
+            z: az,
+          },
+          fov: lerpNumber(62, 46, s),
         };
       }
 
@@ -660,18 +718,19 @@ export class VorgrathCutsceneController {
       }
 
       case 'full_awakening': {
+        // Phase 5: Dramatic scale-reveal zoom-out highlighting Vorgrath's height beside monoliths & bowed trees
         return {
           position: {
-            x: lerpNumber(playerPos.x - 2.4, ax - 3.4, s),
-            y: lerpNumber(playerPos.y + 1.85, arenaGroundY + 1.75, s),
-            z: lerpNumber(playerPos.z + 3.6, az + 12.8, s),
+            x: lerpNumber(playerPos.x - 2.4, ax - 5.6, s),
+            y: lerpNumber(playerPos.y + 1.85, arenaGroundY + 2.35, s),
+            z: lerpNumber(playerPos.z + 3.6, az + 17.5, s),
           },
           lookAt: {
             x: ax,
-            y: lerpNumber(arenaGroundY + 5.2, arenaGroundY + 5.9, s),
+            y: lerpNumber(arenaGroundY + 5.2, arenaGroundY + 6.4, s),
             z: az,
           },
-          fov: lerpNumber(56, 58, s),
+          fov: lerpNumber(56, 62, s),
         };
       }
 

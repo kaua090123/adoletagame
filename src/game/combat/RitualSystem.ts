@@ -55,8 +55,8 @@ const SENTINEL_SPAWNS: ReadonlyArray<{ id: string; x: number; z: number; yaw: nu
 ];
 
 const PATROL_GUARDIAN_SPAWNS: ReadonlyArray<{ id: string; x: number; z: number; yaw: number }> = [
-  { id: 'guardian-west', x: -5.4, z: -4.4, yaw: 0.42 },
-  { id: 'guardian-east', x: 5.4, z: -6.2, yaw: -0.45 },
+  { id: 'guardian-west', x: -2.2, z: -46.0, yaw: 0.42 },
+  { id: 'guardian-east', x: 2.4, z: -74.0, yaw: -0.45 },
 ];
 
 export class RitualSystem {

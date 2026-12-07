@@ -330,7 +330,7 @@ export class VorgrathAIController {
   private pendingPhaseEvent: BossPhase | null = null;
 
   private lastPlayerX = 0;
-  private lastPlayerZ = -14;
+  private lastPlayerZ = GAME_CONFIG.boss.arenaZ + 14;
   private playerVelX = 0;
   private playerVelZ = 0;
   private hasPlayerSample = false;

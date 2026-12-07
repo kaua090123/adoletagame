@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GAME_CONFIG } from '../config';
 import type { ProceduralTextureSet } from '../engine/TextureFactory';
 import {
   BIOME_SHOWCASE_ANCHORS,
@@ -62,6 +63,12 @@ export class BiomeShowcaseVistas {
   private abyssEyeMat!: THREE.MeshBasicMaterial;
   private readonly abyssSilhouette = new THREE.Group();
   private abyssVortexRing!: THREE.Mesh;
+  private readonly abyssOrbitShards: THREE.Mesh[] = [];
+
+  private readonly silenceDustPoints: THREE.Points;
+  private readonly silenceDustPositions: Float32Array;
+  private readonly silenceDustMat: THREE.PointsMaterial;
+  private readonly silenceDustSeeds: Float32Array;
 
   constructor(textures: ProceduralTextureSet) {
     this.group.name = 'BiomeShowcaseVistas';
@@ -75,11 +82,41 @@ export class BiomeShowcaseVistas {
     this.buildSwampVista(textures);
     this.buildAbyssVista(textures);
 
+    // Silence after battle luminous wisps rising from Vorgrath's clearing body
+    const wispCount = 54;
+    this.silenceDustPositions = new Float32Array(wispCount * 3);
+    this.silenceDustSeeds = new Float32Array(wispCount);
+    for (let i = 0; i < wispCount; i++) {
+      const a = (i / wispCount) * Math.PI * 2;
+      const r = 1.2 + (i % 5) * 1.1;
+      this.silenceDustPositions[i * 3] = GAME_CONFIG.boss.arenaX + Math.cos(a) * r;
+      this.silenceDustPositions[i * 3 + 1] = 0.2 + (i % 7) * 0.65;
+      this.silenceDustPositions[i * 3 + 2] = GAME_CONFIG.boss.arenaZ + Math.sin(a) * r;
+      this.silenceDustSeeds[i] = i * 0.73;
+    }
+    const wispGeo = new THREE.BufferGeometry();
+    wispGeo.setAttribute('position', new THREE.BufferAttribute(this.silenceDustPositions, 3));
+    this.silenceDustMat = new THREE.PointsMaterial({
+      size: 0.28,
+      map: textures.particleSoft,
+      color: 0xffe4a8,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.geometries.push(wispGeo);
+    this.materials.push(this.silenceDustMat);
+    this.silenceDustPoints = new THREE.Points(wispGeo, this.silenceDustMat);
+    this.silenceDustPoints.frustumCulled = false;
+    this.silenceDustPoints.visible = false;
+
     this.group.add(
       this.volcanicRoot,
       this.frozenRoot,
       this.swampRoot,
       this.abyssRoot,
+      this.silenceDustPoints,
     );
   }
 
@@ -601,6 +638,15 @@ export class BiomeShowcaseVistas {
     aLight.position.set(0, 7.5, 2.5);
     this.abyssRoot.add(aLight);
 
+    const shardGeo = new THREE.OctahedronGeometry(0.46, 0);
+    this.geometries.push(shardGeo);
+    for (let s = 0; s < 5; s++) {
+      const shard = new THREE.Mesh(shardGeo, abyssStoneMat);
+      shard.position.set(Math.cos(s * 1.25) * 4.8, 6.4 + Math.sin(s * 1.7) * 1.4, -3.1);
+      this.abyssRoot.add(shard);
+      this.abyssOrbitShards.push(shard);
+    }
+
     this.addBiomeParticles(this.abyssRoot, textures, 0xd49eff, 'abyss');
   }
 
@@ -733,6 +779,30 @@ export class BiomeShowcaseVistas {
       this.abyssEyeMat.opacity = clampNumber(flash * 1.15, 0, 0.95);
       this.abyssSilhouette.position.y = lerpNumber(4.4, 5.8, flash);
       this.abyssSilhouette.scale.setScalar(1 + flash * 0.08);
+      for (let s = 0; s < this.abyssOrbitShards.length; s++) {
+        const ang = elapsedTime * (0.9 + pulse * 1.4) + s * ((Math.PI * 2) / this.abyssOrbitShards.length);
+        const sh = this.abyssOrbitShards[s];
+        sh.position.set(Math.cos(ang) * 4.9, 6.4 + Math.sin(ang) * 2.1, -3.0);
+        sh.rotation.y = elapsedTime * 1.8 + s;
+      }
+    }
+
+    // 2b. Rising moonlight wisps from Vorgrath's body during post-battle silence & crack awakening
+    const silenceAlpha = frame.silenceWispIntensity;
+    this.silenceDustPoints.visible = silenceAlpha > 0.02;
+    if (this.silenceDustPoints.visible) {
+      this.silenceDustMat.opacity = clampNumber(silenceAlpha * 0.85, 0, 0.9);
+      const count = this.silenceDustSeeds.length;
+      for (let i = 0; i < count; i++) {
+        const idx = i * 3;
+        const seed = this.silenceDustSeeds[i];
+        this.silenceDustPositions[idx] += Math.sin(elapsedTime * 1.3 + seed) * dt * 0.4;
+        this.silenceDustPositions[idx + 1] += dt * (0.65 + (i % 4) * 0.22);
+        if (this.silenceDustPositions[idx + 1] > 6.5) {
+          this.silenceDustPositions[idx + 1] = 0.25;
+        }
+      }
+      (this.silenceDustPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     }
 
     // 3. Animate elemental biome particle systems in-place

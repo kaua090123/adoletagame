@@ -1,0 +1,684 @@
+@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600&display=swap');
+
+:root {
+  --bg-obsidian: #0a0b10;
+  --surface-iron: rgba(16, 19, 28, 0.86);
+  --surface-iron-hover: rgba(30, 35, 50, 0.94);
+  --border-bronze: rgba(196, 154, 98, 0.34);
+  --border-bronze-strong: rgba(216, 168, 102, 0.72);
+  --text-bone: #efe7d8;
+  --text-ash: #b8b2a6;
+  --accent-ember: #d89248;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-obsidian);
+  color: var(--text-bone);
+  font-family: 'Inter', 'Segoe UI', Roboto, sans-serif;
+  user-select: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.eclipse-canvas-mount {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 1;
+}
+
+.eclipse-status-banner,
+.eclipse-error-banner {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 30;
+  padding: 14px 24px;
+  border: 1px solid var(--border-bronze);
+  background: rgba(10, 12, 18, 0.94);
+  color: var(--text-bone);
+  font-size: 0.95rem;
+  letter-spacing: 0.04em;
+  border-radius: 4px;
+}
+
+.eclipse-error-banner {
+  border-color: #b54545;
+  color: #ffd4d4;
+}
+
+/* ---------------- Title Screen ---------------- */
+.eclipse-title-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: 48px 24px 28px;
+  background: radial-gradient(
+    ellipse at 50% 48%,
+    rgba(8, 10, 16, 0.12) 0%,
+    rgba(8, 10, 16, 0.62) 72%,
+    rgba(6, 7, 12, 0.85) 100%
+  );
+  pointer-events: none;
+}
+
+.eclipse-title-center {
+  margin-top: clamp(14px, 4vh, 42px);
+  margin-bottom: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  pointer-events: none;
+}
+
+.eclipse-emblem-wrap {
+  width: min(440px, 88vw);
+  filter: drop-shadow(0 6px 24px rgba(0, 0, 0, 0.78));
+}
+
+.eclipse-emblem-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.eclipse-cta-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  padding: 14px 36px;
+  border: 1px solid var(--border-bronze-strong);
+  border-radius: 3px;
+  background-color: rgba(18, 20, 29, 0.92);
+  color: var(--text-bone);
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms ease;
+}
+
+.eclipse-cta-btn:hover {
+  background-color: rgba(42, 34, 28, 0.96);
+  border-color: var(--accent-ember);
+  transform: translateY(-1px);
+}
+
+.eclipse-cta-btn:active {
+  transform: translateY(0);
+}
+
+.eclipse-title-hint {
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  color: var(--text-ash);
+  text-align: center;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+}
+
+/* ---------------- Playing HUD ---------------- */
+.eclipse-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.eclipse-hud-top-left {
+  position: fixed;
+  top: 18px;
+  left: 20px;
+}
+
+.eclipse-region-crest {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background-color: var(--surface-iron);
+  border: 1px solid var(--border-bronze);
+  border-radius: 3px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.eclipse-crest-icon {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.eclipse-hud-title {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--text-bone);
+}
+
+.eclipse-hud-region {
+  font-size: 0.72rem;
+  color: var(--text-ash);
+  letter-spacing: 0.04em;
+  margin-top: 2px;
+}
+
+.eclipse-hud-top-right {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.eclipse-util-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background-color: var(--surface-iron);
+  border: 1px solid var(--border-bronze);
+  border-radius: 3px;
+  color: var(--text-bone);
+  font-size: 0.76rem;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.eclipse-util-btn svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent-ember);
+}
+
+.eclipse-util-btn:hover {
+  background-color: var(--surface-iron-hover);
+  border-color: var(--border-bronze-strong);
+}
+
+.eclipse-hud-bottom-left {
+  position: fixed;
+  bottom: 14px;
+  left: 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background-color: rgba(12, 14, 21, 0.76);
+  border: 1px solid rgba(196, 154, 98, 0.22);
+  border-radius: 3px;
+  font-size: 0.74rem;
+  color: var(--text-ash);
+  letter-spacing: 0.03em;
+}
+
+.eclipse-hud-bottom-left .sep {
+  opacity: 0.45;
+}
+
+/* ---------------- Pause Modal ---------------- */
+.eclipse-pause-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background-color: rgba(6, 8, 13, 0.76);
+}
+
+.eclipse-pause-card {
+  width: min(400px, 92vw);
+  padding: 28px 26px;
+  background-color: rgba(15, 18, 26, 0.96);
+  border: 1px solid var(--border-bronze);
+  border-radius: 4px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.75);
+}
+
+.eclipse-pause-kicker {
+  font-size: 0.7rem;
+  letter-spacing: 0.2em;
+  color: var(--accent-ember);
+  text-align: center;
+  margin-bottom: 6px;
+}
+
+.eclipse-pause-title {
+  margin: 0 0 22px;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-align: center;
+  color: var(--text-bone);
+}
+
+.eclipse-pause-setting {
+  margin-bottom: 22px;
+  padding: 12px 14px;
+  background-color: rgba(24, 28, 40, 0.85);
+  border: 1px solid rgba(196, 154, 98, 0.2);
+  border-radius: 3px;
+}
+
+.eclipse-setting-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.82rem;
+  color: var(--text-bone);
+  margin-bottom: 10px;
+}
+
+.eclipse-slider {
+  width: 100%;
+  accent-color: var(--accent-ember);
+  cursor: pointer;
+}
+
+.eclipse-pause-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.eclipse-modal-btn {
+  cursor: pointer;
+  width: 100%;
+  padding: 11px 16px;
+  border: 1px solid var(--border-bronze);
+  border-radius: 3px;
+  background-color: rgba(24, 28, 39, 0.95);
+  color: var(--text-bone);
+  font-size: 0.85rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.eclipse-modal-btn:hover {
+  background-color: rgba(38, 42, 56, 0.98);
+  border-color: var(--border-bronze-strong);
+}
+
+.eclipse-modal-btn.primary {
+  border-color: var(--border-bronze-strong);
+  background-color: rgba(66, 46, 28, 0.95);
+  font-family: 'Cinzel', Georgia, serif;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.eclipse-modal-btn.primary:hover {
+  background-color: rgba(88, 60, 34, 0.98);
+}
+
+.eclipse-modal-btn.subtle {
+  color: var(--text-ash);
+  border-color: rgba(196, 154, 98, 0.18);
+}
+
+.eclipse-outcome-sub {
+  margin: -10px 0 22px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--text-ash);
+  text-align: center;
+}
+
+/* ---------------- Cinematic Letterbox ---------------- */
+.eclipse-letterbox {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 0;
+  z-index: 14;
+  background-color: #06070b;
+  pointer-events: none;
+  transition: height 140ms linear;
+}
+
+.eclipse-letterbox.top {
+  top: 0;
+  border-bottom: 1px solid rgba(196, 154, 98, 0.24);
+}
+
+.eclipse-letterbox.bottom {
+  bottom: 0;
+  border-top: 1px solid rgba(196, 154, 98, 0.24);
+}
+
+/* ---------------- Diagonal Boss Title Card (Borderlands-inspired, ECLIPSE visual language) ---------------- */
+.eclipse-boss-title-card {
+  position: fixed;
+  right: 5.5vw;
+  bottom: 14.5vh;
+  z-index: 16;
+  pointer-events: none;
+  transform: rotate(-5.5deg);
+  transform-origin: center center;
+}
+
+.eclipse-boss-title-plaque {
+  position: relative;
+  max-width: min(520px, 84vw);
+  padding: 16px 32px 18px 26px;
+  background: linear-gradient(135deg, rgba(16, 17, 24, 0.97) 0%, rgba(30, 13, 13, 0.95) 100%);
+  border: 2px solid #c99453;
+  border-left: 9px solid #c93322;
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.9),
+    0 0 26px rgba(201, 51, 34, 0.25),
+    inset 0 0 32px rgba(178, 34, 22, 0.34);
+  clip-path: polygon(0 7%, 97% 0, 100% 89%, 96% 96%, 2% 100%, 0 85%);
+  will-change: transform, opacity;
+}
+
+.eclipse-boss-title-slash {
+  position: absolute;
+  top: 0;
+  right: 18px;
+  width: 68px;
+  height: 4px;
+  background-color: #d89248;
+}
+
+.eclipse-boss-title-kicker {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.26em;
+  color: #d89248;
+  margin-bottom: 4px;
+}
+
+.eclipse-boss-title-name {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(2.1rem, 4.4vw, 3.35rem);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  line-height: 1.02;
+  color: #f3ead8;
+  text-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.92),
+    0 0 18px rgba(216, 86, 40, 0.35);
+}
+
+.eclipse-boss-title-sub {
+  margin-top: 6px;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: clamp(0.88rem, 1.45vw, 1.12rem);
+  font-weight: 600;
+  letter-spacing: 0.24em;
+  color: #d6b685;
+  text-transform: uppercase;
+}
+
+/* ---------------- Player Combat Vitals ---------------- */
+.eclipse-vitals-panel {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 248px;
+  padding: 7px 10px;
+  background-color: var(--surface-iron);
+  border: 1px solid var(--border-bronze);
+  border-radius: 3px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.eclipse-bar-track {
+  position: relative;
+  width: 100%;
+  height: 9px;
+  background-color: rgba(8, 10, 14, 0.95);
+  border: 1px solid rgba(196, 154, 98, 0.24);
+  overflow: hidden;
+}
+
+.eclipse-bar-track.stamina {
+  height: 6px;
+}
+
+.eclipse-bar-ghost,
+.eclipse-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  height: 100%;
+  width: 100%;
+}
+
+.eclipse-bar-ghost.hp {
+  background-color: #d98e46;
+  transition: width 460ms ease-out;
+}
+
+.eclipse-bar-fill.hp {
+  background-color: #9e241b;
+  transition: width 80ms linear;
+}
+
+.eclipse-bar-ghost.stamina {
+  background-color: #e4d4a1;
+  transition: width 360ms ease-out;
+}
+
+.eclipse-bar-fill.stamina {
+  background-color: #8f7237;
+  transition: width 40ms linear;
+}
+
+/* ---------------- Ritual Objectives & Altar Prompt ---------------- */
+.eclipse-ritual-panel {
+  margin-top: 8px;
+  width: 248px;
+  padding: 7px 10px;
+  background-color: var(--surface-iron);
+  border: 1px solid var(--border-bronze);
+  border-radius: 3px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.eclipse-ritual-label {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-bone);
+  margin-bottom: 5px;
+}
+
+.eclipse-ritual-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.eclipse-ritual-pips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.eclipse-ritual-pip {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgba(130, 198, 134, 0.45);
+  background-color: rgba(12, 18, 14, 0.9);
+  transition:
+    background-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.eclipse-ritual-pip.collected {
+  border-color: #9be894;
+  background-color: #69d164;
+  box-shadow: 0 0 8px rgba(105, 209, 100, 0.75);
+}
+
+.eclipse-ritual-count {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: #a8d8a2;
+}
+
+.eclipse-interact-prompt {
+  position: fixed;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  z-index: 12;
+  padding: 10px 20px;
+  background-color: rgba(14, 17, 23, 0.92);
+  border: 1px solid var(--border-bronze);
+  border-radius: 3px;
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.84rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-ash);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7);
+}
+
+.eclipse-interact-prompt.ready {
+  border-color: #7ad46f;
+  color: #e2f6df;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.75), 0 0 18px rgba(105, 209, 100, 0.28);
+}
+
+/* ---------------- Boss Health Bar ---------------- */
+.eclipse-boss-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 58px;
+  transform: translateX(-50%);
+  width: min(620px, 84vw);
+  z-index: 12;
+  padding: 10px 14px 12px;
+  background-color: rgba(12, 14, 21, 0.88);
+  border: 1px solid var(--border-bronze-strong);
+  border-radius: 3px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.72);
+}
+
+.eclipse-boss-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+
+.eclipse-boss-bar-name {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.88rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text-bone);
+}
+
+.eclipse-boss-bar-phase {
+  font-size: 0.68rem;
+  letter-spacing: 0.16em;
+  color: var(--accent-ember);
+  margin-top: 2px;
+}
+
+.eclipse-boss-bar-hp {
+  font-size: 0.76rem;
+  color: var(--text-ash);
+}
+
+.eclipse-boss-track {
+  position: relative;
+  width: 100%;
+  height: 11px;
+  background-color: rgba(7, 8, 12, 0.96);
+  border: 1px solid rgba(196, 154, 98, 0.32);
+  overflow: hidden;
+}
+
+.eclipse-boss-ghost,
+.eclipse-boss-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  height: 100%;
+  width: 100%;
+}
+
+.eclipse-boss-ghost {
+  background-color: #e29648;
+  transition: width 520ms ease-out;
+}
+
+.eclipse-boss-fill {
+  background-color: #a82319;
+  transition: width 90ms linear;
+}
+
+@media (max-width: 720px) {
+  .eclipse-hud-top-left {
+    top: 10px;
+    left: 10px;
+  }
+  .eclipse-hud-top-right {
+    top: 98px;
+    left: 10px;
+    right: 10px;
+    justify-content: flex-start;
+  }
+  .eclipse-hud-bottom-left {
+    display: none;
+  }
+  .eclipse-boss-title-card {
+    right: 3vw;
+    bottom: 9vh;
+  }
+  .eclipse-boss-bar {
+    bottom: 18px;
+  }
+}

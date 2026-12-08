@@ -2,6 +2,14 @@ import * as THREE from 'three';
 import type { ProceduralTextureSet } from '../engine/TextureFactory';
 import type { RitualSystem } from '../combat/RitualSystem';
 import { clampNumber, lerpNumber, smoothstep, terrainHeightAt } from '../math';
+import {
+  getOrbSpriteTexture,
+  getSentinelSpriteTexture,
+  orientBillboardY,
+  resolveBillboardDirection,
+  syncSpriteShadowMaterial,
+  type SentinelSpritePose,
+} from '../engine/PixelSpriteFactory';
 
 interface SentinelMeshRig {
   root: THREE.Group;
@@ -18,6 +26,9 @@ interface SentinelMeshRig {
   coreMat: THREE.MeshStandardMaterial;
   stoneMat: THREE.MeshStandardMaterial;
   telegraphRing: THREE.Mesh;
+  spriteMesh: THREE.Mesh;
+  spriteMat: THREE.MeshStandardMaterial;
+  currentPose: SentinelSpritePose;
   prevState: string;
   prevFlash: number;
 }
@@ -26,6 +37,7 @@ interface SoulMeshRig {
   group: THREE.Group;
   core: THREE.Mesh;
   halo: THREE.Mesh;
+  spriteMesh: THREE.Mesh;
 }
 
 interface ChipParticle {
@@ -212,6 +224,11 @@ export class StoneGuardianRenderer {
       chipGeo,
     );
 
+    const sentinelSpriteGeo = new THREE.PlaneGeometry(2.35, 2.35);
+    sentinelSpriteGeo.translate(0, 1.18, 0);
+    const soulSpriteGeo = new THREE.PlaneGeometry(1.12, 1.12);
+    this.geometries.push(sentinelSpriteGeo, soulSpriteGeo);
+
     for (let i = 0; i < 3; i++) {
       const stoneMat = altarStoneMat.clone();
       const coreMat = new THREE.MeshStandardMaterial({
@@ -227,7 +244,15 @@ export class StoneGuardianRenderer {
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      this.materials.push(stoneMat, coreMat, ringMat);
+      const spriteMat = new THREE.MeshStandardMaterial({
+        map: getSentinelSpriteTexture('front', 'idle'),
+        transparent: true,
+        alphaTest: 0.5,
+        side: THREE.DoubleSide,
+        roughness: 0.88,
+        metalness: 0.04,
+      });
+      this.materials.push(stoneMat, coreMat, ringMat, spriteMat);
 
       const root = new THREE.Group();
       const bodyPivot = new THREE.Group();
@@ -343,7 +368,17 @@ export class StoneGuardianRenderer {
       telegraphRing.visible = false;
 
       bodyPivot.add(pelvis, leftLegPivot, rightLegPivot, torsoPivot);
-      root.add(telegraphRing);
+      bodyPivot.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          obj.layers.set(2);
+        }
+      });
+
+      const spriteMesh = new THREE.Mesh(sentinelSpriteGeo, spriteMat);
+      spriteMesh.castShadow = true;
+      syncSpriteShadowMaterial(spriteMesh, spriteMat.map!);
+
+      root.add(telegraphRing, spriteMesh);
       this.group.add(root);
 
       this.sentinelRigs.push({
@@ -361,6 +396,9 @@ export class StoneGuardianRenderer {
         coreMat,
         stoneMat,
         telegraphRing,
+        spriteMesh,
+        spriteMat,
+        currentPose: 'idle',
         prevState: 'idle',
         prevFlash: 0,
       });
@@ -369,19 +407,28 @@ export class StoneGuardianRenderer {
     // 3. Nature Soul Pickup Pool (max 3 — unused in patrolOnlyMode)
     const haloGeo = new THREE.RingGeometry(0.24, 0.34, 20);
     this.geometries.push(haloGeo);
+    const soulSpriteMat = new THREE.MeshBasicMaterial({
+      map: getOrbSpriteTexture('nature_soul'),
+      transparent: true,
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+    });
+    this.materials.push(soulSpriteMat);
     for (let i = 0; i < 3; i++) {
       const g = new THREE.Group();
       g.visible = false;
 
       const core = new THREE.Mesh(orbGeo, soulMat);
       core.scale.setScalar(1.35);
+      core.layers.set(2);
+      const spriteMesh = new THREE.Mesh(soulSpriteGeo, soulSpriteMat);
       const halo = new THREE.Mesh(haloGeo, altarRingMat);
       halo.rotation.x = -Math.PI / 2;
       halo.position.y = -0.55;
 
-      g.add(core, halo);
+      g.add(core, spriteMesh, halo);
       this.group.add(g);
-      this.soulRigs.push({ group: g, core, halo });
+      this.soulRigs.push({ group: g, core, halo, spriteMesh });
     }
 
     // 4. Pooled Stone Chip Debris InstancedMesh
@@ -537,9 +584,32 @@ export class StoneGuardianRenderer {
       if (s.hitFlashTimer > 0) {
         rig.stoneMat.emissive.setHex(0xd45628);
         rig.stoneMat.emissiveIntensity = 0.85;
+        rig.spriteMat.emissive.setHex(0xd45628);
+        rig.spriteMat.emissiveIntensity = 0.95;
       } else {
         rig.stoneMat.emissive.setHex(0x000000);
         rig.stoneMat.emissiveIntensity = 0;
+        rig.spriteMat.emissive.setHex(0x000000);
+        rig.spriteMat.emissiveIntensity = 0;
+      }
+
+      const nextPose: SentinelSpritePose =
+        s.state === 'dead'
+          ? 'dead'
+          : s.state === 'hurt'
+            ? 'hurt'
+            : s.state === 'telegraph'
+              ? 'telegraph'
+              : s.state === 'slam'
+                ? 'slam'
+                : s.state === 'pursue'
+                  ? Math.floor(elapsedTime * 5 + i) % 2 === 0
+                    ? 'walk0'
+                    : 'walk1'
+                  : 'idle';
+
+      if (nextPose !== rig.currentPose) {
+        rig.currentPose = nextPose;
       }
 
       if (s.state === 'dead') {
@@ -646,12 +716,45 @@ export class StoneGuardianRenderer {
     }
   }
 
+  updateBillboards(cameraPos: THREE.Vector3): void {
+    for (let i = 0; i < this.sentinelRigs.length; i++) {
+      const rig = this.sentinelRigs[i];
+      if (rig.root.visible) {
+        const { dir, flipX } = resolveBillboardDirection(
+          rig.root.rotation.y,
+          rig.root.position.x,
+          rig.root.position.z,
+          cameraPos.x,
+          cameraPos.z,
+        );
+        const tex = getSentinelSpriteTexture(dir, rig.currentPose);
+        if (rig.spriteMat.map !== tex) {
+          rig.spriteMat.map = tex;
+          rig.spriteMat.needsUpdate = true;
+          syncSpriteShadowMaterial(rig.spriteMesh, tex);
+        }
+        orientBillboardY(rig.spriteMesh, cameraPos, flipX, 1);
+      }
+    }
+    for (let i = 0; i < this.soulRigs.length; i++) {
+      const sRig = this.soulRigs[i];
+      if (sRig.group.visible) {
+        orientBillboardY(sRig.spriteMesh, cameraPos);
+      }
+    }
+  }
+
   dispose(): void {
     for (const geo of this.geometries) {
       geo.dispose();
     }
     for (const mat of this.materials) {
       mat.dispose();
+    }
+    for (const rig of this.sentinelRigs) {
+      if (rig.spriteMesh.customDepthMaterial instanceof THREE.Material) {
+        rig.spriteMesh.customDepthMaterial.dispose();
+      }
     }
   }
 }

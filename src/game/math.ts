@@ -82,7 +82,9 @@ export function dampAngle(
 }
 
 export function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clampNumber((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+  const span = edge1 - edge0;
+  if (Math.abs(span) < 1e-6) return x >= edge1 ? 1 : 0;
+  const t = clampNumber((x - edge0) / span, 0, 1);
   return t * t * (3 - 2 * t);
 }
 

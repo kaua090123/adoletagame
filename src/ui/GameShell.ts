@@ -549,21 +549,15 @@ export class GameShell {
       <div class="eclipse-hud-bottom-left">
         <span>WASD Mover</span>
         <span class="sep">·</span>
-        <span>Shift Correr</span>
-        <span class="sep">·</span>
         <span>Q Esquivar</span>
         <span class="sep">·</span>
         <span>J/K Atacar</span>
-        <span class="sep">·</span>
-        <span>V Golpe Telúrico</span>
         <span class="sep">·</span>
         <span>F Defender</span>
         <span class="sep">·</span>
         <span>H Frasco</span>
         <span class="sep">·</span>
-        <span>I/Tab Equip</span>
-        <span class="sep">·</span>
-        <span>1/2/X Arma</span>
+        <span>I Equip</span>
         <span class="sep">·</span>
         <span>E Interagir</span>
       </div>

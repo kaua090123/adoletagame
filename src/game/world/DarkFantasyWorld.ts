@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { GAME_CONFIG, type WorldObstacle } from '../config';
-import { forgottenPathCenterX, terrainHeightAt } from '../math';
-import type { ProceduralTextureSet } from '../engine/TextureFactory';
+import { forgottenPathCenterX, pointHitsObstacle, terrainHeightAt } from '../math';
+import { createWorldBoxGeometry, type ProceduralTextureSet } from '../engine/TextureFactory';
+import {
+  getFlameSpriteTexture,
+  getWorldPropSpriteTexture,
+  orientBillboardY,
+  syncSpriteShadowMaterial,
+} from '../engine/PixelSpriteFactory';
 import { CinzavaleCityBuilder } from './CinzavaleCityBuilder';
 import { CinzavaleNpcSystem } from './CinzavaleNpcSystem';
 import { ForgottenPathAndClearing } from './ForgottenPathAndClearing';
@@ -128,6 +134,20 @@ export class DarkFantasyWorld {
   private groundCrackMat: THREE.MeshStandardMaterial | null = null;
   private currentCrackIntensity = 0;
 
+  private brazierFlameMat: THREE.MeshBasicMaterial | null = null;
+  private brazierFlameFrame: 0 | 1 = 0;
+  private readonly propBillboards: THREE.Mesh[] = [];
+  private readonly animatedPropSprites: Array<{
+    mesh: THREE.Mesh;
+    kind: 'grass' | 'raven';
+    offset: number;
+  }> = [];
+  private grassPropMat0: THREE.MeshStandardMaterial | null = null;
+  private grassPropMat1: THREE.MeshStandardMaterial | null = null;
+  private ravenPropMat0: THREE.MeshStandardMaterial | null = null;
+  private ravenPropMat1: THREE.MeshStandardMaterial | null = null;
+  private lastPropAnimFrame = -1;
+
   constructor(textures: ProceduralTextureSet) {
     this.group.name = 'DarkFantasyWorld';
 
@@ -138,30 +158,37 @@ export class DarkFantasyWorld {
       bumpScale: 0.04,
       roughness: 0.86,
       metalness: 0.08,
+      flatShading: true,
     });
 
     const darkSlateMat = new THREE.MeshStandardMaterial({
-      color: 0x2c303a,
+      color: 0x7b8294,
+      map: textures.stoneAlbedo,
       bumpMap: textures.stoneBump,
       bumpScale: 0.03,
       roughness: 0.78,
       metalness: 0.14,
+      flatShading: true,
     });
 
     const ironMat = new THREE.MeshStandardMaterial({
-      color: 0x24262b,
+      color: textures.pixelWorld ? 0xa38e82 : 0x24262b,
+      map: textures.pixelWorld?.rustIronAlbedo ?? null,
       bumpMap: textures.ironBump,
-      bumpScale: 0.02,
-      roughness: 0.42,
-      metalness: 0.82,
+      bumpScale: 0.03,
+      roughness: 0.56,
+      metalness: 0.62,
+      flatShading: true,
     });
 
     const deadWoodMat = new THREE.MeshStandardMaterial({
-      color: 0x2a2320,
+      color: 0x6b5a50,
+      map: textures.barkAlbedo,
       bumpMap: textures.earthBump,
       bumpScale: 0.03,
       roughness: 0.94,
       metalness: 0.02,
+      flatShading: true,
     });
 
     const emberMat = new THREE.MeshStandardMaterial({
@@ -187,12 +214,16 @@ export class DarkFantasyWorld {
       bumpScale: 0.06,
       roughness: 0.92,
       metalness: 0.03,
+      flatShading: true,
     });
 
+    const foliageTex = textures.pixelWorld?.foliageAlbedo ?? null;
     const mossCanopyMat = new THREE.MeshStandardMaterial({
-      color: 0x20241d,
+      color: foliageTex ? 0xc8d9bd : 0x20241d,
+      map: foliageTex,
       roughness: 0.95,
       metalness: 0.02,
+      flatShading: true,
     });
 
     this.materials.push(stoneMat, darkSlateMat, ironMat, deadWoodMat, emberMat, eclipseRingMat, forestBarkMat, mossCanopyMat);
@@ -200,9 +231,9 @@ export class DarkFantasyWorld {
     this.buildSkyDome();
     this.buildTerrain(textures);
 
-    this.cityBuilder = new CinzavaleCityBuilder(forestBarkMat);
+    this.cityBuilder = new CinzavaleCityBuilder(forestBarkMat, textures);
     this.cityNpcs = new CinzavaleNpcSystem();
-    this.forgottenPath = new ForgottenPathAndClearing(forestBarkMat);
+    this.forgottenPath = new ForgottenPathAndClearing(forestBarkMat, textures);
     this.group.add(this.cityBuilder.group, this.cityNpcs.group, this.forgottenPath.group);
     this.obstacles.push(...this.cityBuilder.obstacles, ...this.forgottenPath.obstacles);
 
@@ -219,6 +250,7 @@ export class DarkFantasyWorld {
     this.buildHorizonFissure();
     this.buildDeadTrees(deadWoodMat);
     this.buildPerimeterRocks(darkSlateMat);
+    this.buildWorldPropBillboards();
     this.buildAshParticles(textures);
   }
 
@@ -270,6 +302,7 @@ export class DarkFantasyWorld {
         uSunDir: { value: new THREE.Vector3(0.0, 0.36, -0.93).normalize() },
         uEclipseAmount: { value: 0.0 },
         uHorizonFissure: { value: 0.0 },
+        uTime: { value: 0.0 },
       },
       vertexShader: `
         varying vec3 vWorldDir;
@@ -285,29 +318,73 @@ export class DarkFantasyWorld {
         uniform vec3 uSunDir;
         uniform float uEclipseAmount;
         uniform float uHorizonFissure;
+        uniform float uTime;
         varying vec3 vWorldDir;
 
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
         void main() {
-          vec3 dir = normalize(vWorldDir);
-          float h = clamp(dir.y * 1.4 + 0.08, 0.0, 1.0);
+          vec3 rawDir = normalize(vWorldDir);
+          // Quantize spherical UV onto a crisp pixel-art grid
+          float az = atan(rawDir.z, rawDir.x); // -PI..PI
+          float el = asin(clamp(rawDir.y, -1.0, 1.0)); // -PI/2..PI/2
+          vec2 gridRes = vec2(192.0, 96.0);
+          vec2 uv = vec2((az / 6.2831853) + 0.5, (el / 3.1415926) + 0.5);
+          vec2 pxCell = floor(uv * gridRes);
+          vec2 qUv = (pxCell + 0.5) / gridRes;
+          float qAz = (qUv.x - 0.5) * 6.2831853;
+          float qEl = (qUv.y - 0.5) * 3.1415926;
+          vec3 dir = normalize(vec3(cos(qEl) * cos(qAz), sin(qEl), cos(qEl) * sin(qAz)));
+
+          // 2x2 Bayer dither matrix
+          vec2 bCell = mod(pxCell, 2.0);
+          float bayer = (bCell.x < 0.5 && bCell.y < 0.5) ? 0.125
+                      : (bCell.x > 0.5 && bCell.y > 0.5) ? 0.375
+                      : (bCell.x > 0.5) ? 0.625 : 0.875;
+
+          float h = clamp(dir.y * 1.45 + 0.08, 0.0, 1.0);
+          float bandVal = pow(h, 0.68) * 6.0;
+          float qBand = clamp((floor(bandVal) + step(bayer, fract(bandVal))) / 6.0, 0.0, 1.0);
+
           vec3 top = mix(uTopColor, vec3(0.025, 0.015, 0.045), uEclipseAmount * 0.72);
-          vec3 horiz = mix(uHorizonColor, vec3(0.16, 0.06, 0.09), uEclipseAmount * 0.65);
-          vec3 sky = mix(horiz, top, pow(h, 0.65));
+          vec3 horiz = mix(uHorizonColor, vec3(0.18, 0.06, 0.09), uEclipseAmount * 0.65);
+          vec3 sky = mix(horiz, top, qBand);
 
-          // Eclipsed black sun with smoldering corona over the northern sanctum ridge
+          // Pixel-art drifting dark clouds in the mid sky band
+          float cloudDrift = floor(uTime * 0.45);
+          vec2 cCoord = vec2(pxCell.x + cloudDrift, pxCell.y);
+          float n1 = hash21(floor(cCoord * vec2(0.16, 0.35)));
+          float n2 = hash21(floor(cCoord * vec2(0.32, 0.7)));
+          float cloudMask = step(0.58, n1 * 0.65 + n2 * 0.35) * smoothstep(0.04, 0.14, dir.y) * smoothstep(0.52, 0.22, dir.y);
+          vec3 cloudCol = mix(vec3(0.11, 0.13, 0.19), vec3(0.07, 0.04, 0.08), uEclipseAmount);
+          sky = mix(sky, cloudCol, cloudMask * 0.52);
+
+          // Sparse twinkling pixel stars above horizon
+          float starSeed = hash21(pxCell);
+          if (dir.y > 0.16 && starSeed > 0.991) {
+            float twinkle = 0.5 + 0.5 * step(0.45, fract(starSeed * 19.7 + floor(uTime * 1.5) * 0.37));
+            sky += vec3(0.75, 0.82, 0.98) * twinkle * 0.55;
+          }
+
+          // Pixel-art Eclipsed Sun & stepped ember corona
           float sunDot = dot(dir, uSunDir);
-          float corona = smoothstep(0.984 - uEclipseAmount * 0.008, 0.9965, sunDot) * (0.72 + uEclipseAmount * 0.85);
-          float outerGlow = pow(max(sunDot, 0.0), 28.0 - uEclipseAmount * 10.0) * (0.24 + uEclipseAmount * 0.38);
-          float blackCore = smoothstep(0.9968 - uEclipseAmount * 0.0022, 0.998, sunDot);
+          float coronaInner = step(0.9925 - uEclipseAmount * 0.003, sunDot);
+          float coronaMid = step(0.9875 - uEclipseAmount * 0.005, sunDot);
+          float coronaOuter = step(0.981 - uEclipseAmount * 0.007, sunDot) * step(bayer, 0.55);
+          float blackCore = step(0.9964 - uEclipseAmount * 0.0018, sunDot);
 
-          vec3 coronaColor = mix(vec3(0.86, 0.52, 0.24), vec3(0.96, 0.28, 0.16), uEclipseAmount);
-          sky += coronaColor * (corona + outerGlow);
-          sky = mix(sky, vec3(0.01, 0.01, 0.02), blackCore);
+          vec3 coronaColor = mix(vec3(0.88, 0.52, 0.22), vec3(0.98, 0.28, 0.16), uEclipseAmount);
+          sky += coronaColor * (coronaInner * 0.75 + coronaMid * 0.38 + coronaOuter * 0.2);
+          sky = mix(sky, vec3(0.012, 0.01, 0.022), blackCore);
 
           // Post-victory horizon fissure glow over the far north ridge
           if (uHorizonFissure > 0.01) {
-            float northColumn = exp(-abs(dir.x) * 26.0) * smoothstep(-0.08, 0.38, dir.y) * smoothstep(-0.3, -0.85, dir.z);
-            sky += vec3(0.95, 0.66, 0.28) * northColumn * uHorizonFissure * 0.55;
+            float northColumn = step(0.35, exp(-abs(dir.x) * 24.0) * smoothstep(-0.08, 0.38, dir.y) * smoothstep(-0.3, -0.85, dir.z) + bayer * 0.18);
+            sky += vec3(0.95, 0.66, 0.28) * northColumn * uHorizonFissure * 0.48;
           }
 
           gl_FragColor = vec4(sky, 1.0);
@@ -331,9 +408,9 @@ export class DarkFantasyWorld {
 
     const posAttr = geo.attributes.position;
     const colors = new Float32Array(posAttr.count * 3);
-    const cEarth = new THREE.Color(0x4b4f58);
-    const cRoad = new THREE.Color(0x6e6a64);
-    const cRidge = new THREE.Color(0x2d313b);
+    const cEarth = new THREE.Color(0x7d966c);
+    const cRoad = new THREE.Color(0x807668);
+    const cRidge = new THREE.Color(0x475049);
     const tmp = new THREE.Color();
 
     for (let i = 0; i < posAttr.count; i++) {
@@ -343,11 +420,10 @@ export class DarkFantasyWorld {
       posAttr.setY(i, y);
 
       const roadDist = Math.abs(x - forgottenPathCenterX(z));
-      const onRoad = z < 155 && z > -182 ? Math.max(0, 1 - roadDist / 5.4) : 0;
-      const inCity = Math.hypot(x - GAME_CONFIG.city.x, z - GAME_CONFIG.city.z) < 60 ? 0.52 : 0;
+      const onRoad = z < 44 && z > -182 ? Math.max(0, 1 - roadDist / 5.0) : 0;
       const ridgeBlend = Math.min(1, Math.max(0, (y - 2.0) / 5.5));
 
-      tmp.copy(cEarth).lerp(cRoad, Math.max(onRoad * 0.65, inCity)).lerp(cRidge, ridgeBlend * 0.75);
+      tmp.copy(cEarth).lerp(cRoad, onRoad * 0.72).lerp(cRidge, ridgeBlend * 0.7);
       colors[i * 3] = tmp.r;
       colors[i * 3 + 1] = tmp.g;
       colors[i * 3 + 2] = tmp.b;
@@ -364,6 +440,7 @@ export class DarkFantasyWorld {
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.04,
+      flatShading: true,
     });
 
     this.geometries.push(geo);
@@ -381,7 +458,7 @@ export class DarkFantasyWorld {
     x: number,
     z: number,
     ironMat: THREE.Material,
-    emberMat: THREE.Material,
+    _emberMat: THREE.Material,
     withLight: boolean,
     phase: number,
   ): void {
@@ -389,10 +466,20 @@ export class DarkFantasyWorld {
     const brazierGroup = new THREE.Group();
     brazierGroup.position.set(x, y, z);
 
+    if (!this.brazierFlameMat) {
+      this.brazierFlameMat = new THREE.MeshBasicMaterial({
+        map: getFlameSpriteTexture('amber', 0),
+        transparent: true,
+        alphaTest: 0.35,
+        side: THREE.DoubleSide,
+      });
+      this.materials.push(this.brazierFlameMat);
+    }
+
     const baseGeo = new THREE.CylinderGeometry(0.28, 0.42, 0.35, 8);
     const stemGeo = new THREE.CylinderGeometry(0.11, 0.16, 0.72, 8);
     const bowlGeo = new THREE.CylinderGeometry(0.46, 0.2, 0.34, 10);
-    const flameGeo = new THREE.DodecahedronGeometry(0.24, 0);
+    const flameGeo = new THREE.PlaneGeometry(0.95, 0.95);
     this.geometries.push(baseGeo, stemGeo, bowlGeo, flameGeo);
 
     const base = new THREE.Mesh(baseGeo, ironMat);
@@ -407,9 +494,8 @@ export class DarkFantasyWorld {
     bowl.position.y = 1.15;
     bowl.castShadow = true;
 
-    const flame = new THREE.Mesh(flameGeo, emberMat);
-    flame.position.y = 1.38;
-    flame.scale.set(1, 1.35, 1);
+    const flame = new THREE.Mesh(flameGeo, this.brazierFlameMat);
+    flame.position.y = 1.56;
 
     brazierGroup.add(base, stem, bowl, flame);
 
@@ -519,25 +605,30 @@ export class DarkFantasyWorld {
     wallGroup.position.set(x, y, z);
     wallGroup.rotation.y = rotY;
 
-    const mainGeo = new THREE.BoxGeometry(width, height, depth);
-    const footingGeo = new THREE.BoxGeometry(width + 0.25, 0.38, depth + 0.3);
-    const buttressGeo = new THREE.BoxGeometry(0.58, height * 0.82, depth + 0.48);
-    this.geometries.push(mainGeo, footingGeo, buttressGeo);
+    const unitBox = new THREE.BoxGeometry(1, 1, 1);
+    const mainGeo = createWorldBoxGeometry(unitBox, width, height, depth, stoneMat, 2.6);
+    const footingGeo = createWorldBoxGeometry(unitBox, width + 0.25, 0.38, depth + 0.3, darkSlateMat, 2.6);
+    const buttressGeo = createWorldBoxGeometry(unitBox, 0.58, height * 0.82, depth + 0.48, darkSlateMat, 2.6);
+    this.geometries.push(unitBox, mainGeo, footingGeo, buttressGeo);
 
     const footing = new THREE.Mesh(footingGeo, darkSlateMat);
+    footing.scale.set(width + 0.25, 0.38, depth + 0.3);
     footing.position.y = 0.16;
     footing.receiveShadow = true;
 
     const main = new THREE.Mesh(mainGeo, stoneMat);
+    main.scale.set(width, height, depth);
     main.position.y = height * 0.5 + 0.15;
     main.castShadow = true;
     main.receiveShadow = true;
 
     const buttressL = new THREE.Mesh(buttressGeo, darkSlateMat);
+    buttressL.scale.set(0.58, height * 0.82, depth + 0.48);
     buttressL.position.set(-width * 0.34, height * 0.41, 0);
     buttressL.castShadow = true;
 
     const buttressR = new THREE.Mesh(buttressGeo, darkSlateMat);
+    buttressR.scale.set(0.58, height * 0.82, depth + 0.48);
     buttressR.position.set(width * 0.34, height * 0.41, 0);
     buttressR.castShadow = true;
 
@@ -583,22 +674,26 @@ export class DarkFantasyWorld {
     sanctum.position.set(lx, baseY, lz);
 
     // 1. Monumental Stepped Stone Platform + Southern Approach Staircase
-    const step1Geo = new THREE.BoxGeometry(14.5, 0.48, 11.2);
-    const step2Geo = new THREE.BoxGeometry(11.8, 0.48, 8.6);
-    const stairGeo = new THREE.BoxGeometry(7.2, 0.24, 1.35);
-    this.geometries.push(step1Geo, step2Geo, stairGeo);
+    const sanctumUnitBox = new THREE.BoxGeometry(1, 1, 1);
+    const step1Geo = createWorldBoxGeometry(sanctumUnitBox, 14.5, 0.48, 11.2, darkSlateMat, 2.6);
+    const step2Geo = createWorldBoxGeometry(sanctumUnitBox, 11.8, 0.48, 8.6, stoneMat, 2.6);
+    const stairGeo = createWorldBoxGeometry(sanctumUnitBox, 7.2, 0.24, 1.35, stoneMat, 2.6);
+    this.geometries.push(sanctumUnitBox, step1Geo, step2Geo, stairGeo);
 
     const step1 = new THREE.Mesh(step1Geo, darkSlateMat);
+    step1.scale.set(14.5, 0.48, 11.2);
     step1.position.y = 0.2;
     step1.receiveShadow = true;
 
     const step2 = new THREE.Mesh(step2Geo, stoneMat);
+    step2.scale.set(11.8, 0.48, 8.6);
     step2.position.y = 0.62;
     step2.receiveShadow = true;
     sanctum.add(step1, step2);
 
     for (let st = 0; st < 4; st++) {
       const stair = new THREE.Mesh(stairGeo, st % 2 === 0 ? stoneMat : darkSlateMat);
+      stair.scale.set(7.2, 0.24, 1.35);
       stair.position.set((st === 2 ? -0.18 : 0), 0.1 + st * 0.17, 6.8 - st * 0.92);
       stair.rotation.z = st === 1 ? -0.015 : st === 3 ? 0.012 : 0;
       stair.castShadow = true;
@@ -607,7 +702,7 @@ export class DarkFantasyWorld {
     }
 
     // 2. Twin Towering Gothic Buttress Spires + Broken Approach Columns
-    const towerGeo = new THREE.BoxGeometry(2.2, 10.2, 2.2);
+    const towerGeo = createWorldBoxGeometry(sanctumUnitBox, 2.2, 10.2, 2.2, stoneMat, 2.6);
     const spireRoofGeo = new THREE.ConeGeometry(1.65, 4.8, 4);
     const columnGeo = new THREE.CylinderGeometry(0.42, 0.48, 4.4, 10);
     const drumGeo = new THREE.CylinderGeometry(0.44, 0.45, 1.3, 10);
@@ -616,6 +711,7 @@ export class DarkFantasyWorld {
     for (const side of [-1, 1]) {
       const tx = side * 4.15;
       const tower = new THREE.Mesh(towerGeo, stoneMat);
+      tower.scale.set(2.2, 10.2, 2.2);
       tower.position.set(tx, 5.6, 0.2);
       tower.castShadow = true;
       tower.receiveShadow = true;
@@ -656,7 +752,7 @@ export class DarkFantasyWorld {
     }
 
     // 3. Two Shattered Guardian Statues flanking the Sanctum Terrace
-    const plinthGeo = new THREE.BoxGeometry(1.45, 0.9, 1.45);
+    const plinthGeo = createWorldBoxGeometry(sanctumUnitBox, 1.45, 0.9, 1.45, darkSlateMat, 2.4);
     const statueTorsoGeo = new THREE.CylinderGeometry(0.44, 0.56, 1.75, 7);
     const shieldGeo = new THREE.BoxGeometry(0.76, 1.18, 0.18);
     this.geometries.push(plinthGeo, statueTorsoGeo, shieldGeo);
@@ -665,6 +761,7 @@ export class DarkFantasyWorld {
       const sx = side * 6.45;
       const sz = 3.85;
       const plinth = new THREE.Mesh(plinthGeo, darkSlateMat);
+      plinth.scale.set(1.45, 0.9, 1.45);
       plinth.position.set(sx, 0.52, sz);
       plinth.castShadow = true;
       plinth.receiveShadow = true;
@@ -690,8 +787,8 @@ export class DarkFantasyWorld {
     }
 
     // 4. Back Apse Archway + Sealed Abyssal Gate + Battle-Scarred Gable
-    const apsePillarGeo = new THREE.BoxGeometry(1.45, 7.6, 1.45);
-    const lintelGeo = new THREE.BoxGeometry(6.8, 1.3, 1.55);
+    const apsePillarGeo = createWorldBoxGeometry(sanctumUnitBox, 1.45, 7.6, 1.45, darkSlateMat, 2.6);
+    const lintelGeo = createWorldBoxGeometry(sanctumUnitBox, 6.8, 1.3, 1.55, stoneMat, 2.6);
     const gableGeo = new THREE.ConeGeometry(4.1, 4.9, 4);
     const gateSealGeo = new THREE.PlaneGeometry(4.5, 5.9);
     const ironBarGeo = new THREE.CylinderGeometry(0.06, 0.06, 5.9, 6);
@@ -699,6 +796,7 @@ export class DarkFantasyWorld {
 
     for (const side of [-1, 1]) {
       const ap = new THREE.Mesh(apsePillarGeo, darkSlateMat);
+      ap.scale.set(1.45, 7.6, 1.45);
       ap.position.set(side * 2.65, 4.35, -2.55);
       ap.castShadow = true;
       ap.receiveShadow = true;
@@ -706,6 +804,7 @@ export class DarkFantasyWorld {
     }
 
     const lintel = new THREE.Mesh(lintelGeo, stoneMat);
+    lintel.scale.set(6.8, 1.3, 1.55);
     lintel.position.set(0, 8.2, -2.55);
     lintel.castShadow = true;
 
@@ -1033,8 +1132,8 @@ export class DarkFantasyWorld {
     if (distBell <= 4.4) {
       return {
         kind: 'bell',
-        promptText: '[E] Tocar Sino da Torre',
-        title: 'Torre do Sino de Cinzavale',
+        promptText: '[E] Tocar Sino do Altar',
+        title: 'Altar do Sino de Cinzavale',
         statusLabel: vorgrathDefeated ? 'SINO DO DESPERTAR' : 'VIGÍLIA DA MURALHA',
         body: vorgrathDefeated
           ? 'O badalar ecoa por todo o vale até a clareira ao norte, anunciando que um deus caiu — e que os outros guardiões despertaram.'
@@ -1064,14 +1163,18 @@ export class DarkFantasyWorld {
       roughness: 0.96,
       metalness: 0.02,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     this.geometries.push(floorGeo);
     this.materials.push(floorMat);
 
     const clearingFloor = new THREE.Mesh(floorGeo, floorMat);
     clearingFloor.rotation.x = -Math.PI / 2;
-    clearingFloor.position.set(ax, baseY + 0.015, az);
+    clearingFloor.position.set(ax, baseY + 0.04, az);
     clearingFloor.receiveShadow = true;
     this.group.add(clearingFloor);
 
@@ -1557,7 +1660,7 @@ export class DarkFantasyWorld {
 
     // 4. Radiating ground crack decals at the clearing center (hidden until ground rupture)
     this.groundCrackGroup = new THREE.Group();
-    this.groundCrackGroup.position.set(ax, terrainHeightAt(ax, az) + 0.03, az);
+    this.groundCrackGroup.position.set(ax, terrainHeightAt(ax, az) + 0.055, az);
     this.groundCrackGroup.visible = false;
 
     const crackGeo = new THREE.BoxGeometry(0.18, 0.04, 7.6);
@@ -1871,6 +1974,238 @@ export class DarkFantasyWorld {
     this.group.add(rocks);
   }
 
+  private buildWorldPropBillboards(): void {
+    const grassGeo = new THREE.PlaneGeometry(0.95, 0.95);
+    const flowerGeo = new THREE.PlaneGeometry(0.9, 0.9);
+    const rockGeo = new THREE.PlaneGeometry(1.38, 1.38);
+    const graveGeo = new THREE.PlaneGeometry(1.18, 1.18);
+    const skullGeo = new THREE.PlaneGeometry(0.95, 0.95);
+    const fungiGeo = new THREE.PlaneGeometry(0.82, 0.82);
+    const ravenGeo = new THREE.PlaneGeometry(0.82, 0.82);
+    this.geometries.push(grassGeo, flowerGeo, rockGeo, graveGeo, skullGeo, fungiGeo, ravenGeo);
+
+    const grassTex0 = getWorldPropSpriteTexture('grass', 0);
+    const grassTex1 = getWorldPropSpriteTexture('grass', 1);
+    const flowerTex = getWorldPropSpriteTexture('wildflower', 0);
+    const rockTex = getWorldPropSpriteTexture('rock_cluster', 0);
+    const graveTex = getWorldPropSpriteTexture('gravestone', 0);
+    const skullTex = getWorldPropSpriteTexture('skull_pile', 0);
+    const fungiTex = getWorldPropSpriteTexture('fungi', 0);
+    const ravenTex0 = getWorldPropSpriteTexture('raven', 0);
+    const ravenTex1 = getWorldPropSpriteTexture('raven', 1);
+
+    const makePropMat = (tex: THREE.Texture, emissive = 0x000000, emissiveIntensity = 0) =>
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        transparent: true,
+        alphaTest: 0.5,
+        side: THREE.DoubleSide,
+        roughness: 0.92,
+        metalness: 0.04,
+        emissive,
+        emissiveIntensity,
+      });
+
+    this.grassPropMat0 = makePropMat(grassTex0);
+    this.grassPropMat1 = makePropMat(grassTex1);
+    const flowerMat = makePropMat(flowerTex);
+    const rockPropMat = makePropMat(rockTex);
+    const graveMat = makePropMat(graveTex);
+    const skullMat = makePropMat(skullTex);
+    const fungiMat = makePropMat(fungiTex, 0x3b2a14, 0.45);
+    this.ravenPropMat0 = makePropMat(ravenTex0);
+    this.ravenPropMat1 = makePropMat(ravenTex1);
+    this.materials.push(
+      this.grassPropMat0,
+      this.grassPropMat1,
+      flowerMat,
+      rockPropMat,
+      graveMat,
+      skullMat,
+      fungiMat,
+      this.ravenPropMat0,
+      this.ravenPropMat1,
+    );
+
+    const placeProp = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.MeshStandardMaterial,
+      x: number,
+      z: number,
+      halfH: number,
+      scale = 1,
+      castShadow = false,
+      yOffset = 0,
+    ): THREE.Mesh => {
+      const m = new THREE.Mesh(geo, mat);
+      const y = terrainHeightAt(x, z) + halfH * scale + yOffset;
+      m.position.set(x, y, z);
+      m.scale.setScalar(scale);
+      if (castShadow && mat.map) {
+        m.castShadow = true;
+        syncSpriteShadowMaterial(m, mat.map);
+        if (m.customDepthMaterial) this.materials.push(m.customDepthMaterial);
+      }
+      this.group.add(m);
+      this.propBillboards.push(m);
+      return m;
+    };
+
+    const isOnCityCobble = (x: number, z: number): boolean => {
+      if (Math.abs(x) < 4.2 && z > 42 && z < 160) return true; // Main N-S Avenue
+      if (Math.abs(z - 98) < 3.6 && Math.abs(x) < 46) return true; // Main W-E Boulevard
+      if (Math.abs(z - 66) < 3.3 && Math.abs(x) < 44) return true; // North Cross Street
+      if (Math.abs(z - 124) < 3.3 && Math.abs(x) < 45) return true; // South Cross Street
+      if (Math.abs(x) < 11.5 && Math.abs(z - 100) < 11.5) return true; // Plaza Courtyard
+      if (Math.abs(x - 26.5) < 4.4 && Math.abs(z - 66) < 4.4) return true; // Training Ring
+      if (Math.abs(z - GAME_CONFIG.moat.z) < GAME_CONFIG.moat.halfDepth + 1.4) return true; // Moat
+      return false;
+    };
+
+    const isInsideEnterableInterior = (x: number, z: number): boolean => {
+      for (const b of this.cityBuilder.buildings) {
+        if (b.enterable && Math.hypot(x - b.x, z - b.z) < 7.2) return true;
+      }
+      return false;
+    };
+
+    // 1. Dense 64px grass tufts & wildflowers inside Cinzavale's grassy yards & meadows
+    let grassIdx = 0;
+    for (let gx = -52; gx <= 52; gx += 4.2) {
+      for (let gz = 50; gz <= 155; gz += 4.2) {
+        const jx = gx + Math.sin(gx * 1.3 + gz * 0.7) * 1.4;
+        const jz = gz + Math.cos(gx * 0.9 - gz * 1.1) * 1.4;
+        if (isOnCityCobble(jx, jz)) continue;
+        if (isInsideEnterableInterior(jx, jz)) continue;
+        if (pointHitsObstacle(jx, jz, 0.85, this.obstacles)) continue;
+        if (Math.hypot(jx - GAME_CONFIG.player.spawnX, jz - GAME_CONFIG.player.spawnZ) < 4.2) continue;
+
+        const hash = Math.abs(Math.sin(jx * 12.9898 + jz * 78.233) * 43758.5453) % 1;
+        if (hash < 0.22) continue; // natural organic gaps
+        if (hash > 0.86) {
+          placeProp(flowerGeo, flowerMat, jx, jz, 0.42, 0.92 + (grassIdx % 3) * 0.12);
+        } else {
+          const mat = grassIdx % 2 === 0 ? this.grassPropMat0 : this.grassPropMat1;
+          const m = placeProp(grassGeo, mat, jx, jz, 0.43, 0.95 + (grassIdx % 4) * 0.12);
+          this.animatedPropSprites.push({ mesh: m, kind: 'grass', offset: grassIdx % 2 });
+        }
+        grassIdx++;
+      }
+    }
+
+    // 2. Grass tufts & wildflowers along moorland, Forgotten Path shoulders, and clearing rim
+    for (let z = 32; z >= -104; z -= 3.6) {
+      const cx = forgottenPathCenterX(z);
+      for (const side of [-1, 1]) {
+        const jitter = Math.sin(z * 1.7 + side * 2.1) * 1.8;
+        const gx = cx + side * (4.0 + Math.abs(jitter));
+        const gz = z + Math.cos(z * 0.9) * 1.2;
+        if (Math.hypot(gx - GAME_CONFIG.city.x, gz - GAME_CONFIG.city.z) < 46) continue;
+        if (pointHitsObstacle(gx, gz, 0.7, this.obstacles)) continue;
+        const mat = grassIdx % 2 === 0 ? this.grassPropMat0 : this.grassPropMat1;
+        const m = placeProp(grassGeo, mat, gx, gz, 0.43, 0.95 + (grassIdx % 3) * 0.14);
+        this.animatedPropSprites.push({ mesh: m, kind: 'grass', offset: grassIdx % 2 });
+        if (grassIdx % 5 === 0) {
+          placeProp(flowerGeo, flowerMat, gx + side * 1.3, gz + 0.6, 0.42, 0.92);
+        }
+        grassIdx++;
+      }
+    }
+
+    const ax = GAME_CONFIG.boss.arenaX;
+    const az = GAME_CONFIG.boss.arenaZ;
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2 + 0.13;
+      const dist = 21.8 + (i % 3) * 1.1;
+      const gx = ax + Math.cos(a) * dist;
+      const gz = az + Math.sin(a) * dist;
+      if (Math.abs(gx - forgottenPathCenterX(gz)) < 4.5 && gz > az + 12) continue;
+      if (Math.abs(gx) < 5.0 && gz < az - 16) continue;
+      const mat = grassIdx % 2 === 0 ? this.grassPropMat0 : this.grassPropMat1;
+      const m = placeProp(grassGeo, mat, gx, gz, 0.43, 0.95 + (i % 3) * 0.12);
+      this.animatedPropSprites.push({ mesh: m, kind: 'grass', offset: grassIdx % 2 });
+      grassIdx++;
+    }
+
+    // 3. 64px Pixel-Art Stone Clusters along Forgotten Path, village borders & hills
+    const rockClusterSpots: Array<[number, number, number]> = [
+      [-11.5, 29.0, 1.05],
+      [12.2, 26.5, 0.95],
+      [-7.2, 12.0, 0.92],
+      [8.0, 6.0, 1.0],
+      [-12.5, -18.0, 1.1],
+      [11.8, -28.0, 1.05],
+      [-14.2, -52.0, 1.12],
+      [13.4, -64.0, 1.0],
+      [-11.0, -88.0, 1.08],
+      [12.6, -96.0, 1.02],
+      [-19.5, -124.0, 0.96],
+      [19.2, -138.0, 1.05],
+      [-48.0, 50.0, 1.0],
+      [48.5, 50.0, 1.0],
+      [-49.5, 152.0, 0.95],
+      [49.5, 152.0, 0.95],
+    ];
+    for (const [rx, rz, sc] of rockClusterSpots) {
+      if (!pointHitsObstacle(rx, rz, 0.6, this.obstacles)) {
+        placeProp(rockGeo, rockPropMat, rx, rz, 0.52, sc, true);
+      }
+    }
+
+    // 4. Gravestones & Skull Piles accenting the Forgotten Path & Ruin outskirts
+    const graveSpots: Array<[number, number, number]> = [
+      [-6.8, -14.0, 1.05],
+      [7.4, -22.0, 1.0],
+      [-7.8, -54.0, 1.1],
+      [6.9, -68.0, 1.0],
+      [-8.4, -96.0, 1.08],
+      [15.4, -138.0, 1.02],
+      [-17.4, -144.0, 1.05],
+    ];
+    for (const [gx, gz, sc] of graveSpots) {
+      placeProp(graveGeo, graveMat, gx, gz, 0.56, sc, true);
+    }
+
+    const skullSpots: Array<[number, number, number]> = [
+      [-5.4, 24.0, 1.0],
+      [6.2, 16.0, 0.95],
+      [8.4, -102.0, 1.05],
+      [-15.2, -124.0, 1.0],
+      [14.8, -120.5, 0.92],
+      [-5.6, -158.0, 1.0],
+    ];
+    for (const [sx, sz, sc] of skullSpots) {
+      placeProp(skullGeo, skullMat, sx, sz, 0.46, sc, true);
+    }
+
+    // 5. Faint bioluminescent Forest Fungi near damp roots & outer ruins
+    const fungiSpots: Array<[number, number, number]> = [
+      [-16.5, -131.0, 1.0],
+      [-14.0, -146.0, 0.95],
+      [14.6, -145.0, 1.05],
+      [16.8, -129.0, 0.95],
+      [-12.5, -108.0, 0.92],
+      [13.2, -109.0, 0.98],
+    ];
+    for (const [fx, fz, sc] of fungiSpots) {
+      placeProp(fungiGeo, fungiMat, fx, fz, 0.4, sc, false);
+    }
+
+    // 6. Perched Ravens watching from gravestones, boulders, and the crypt wall
+    const ravenSpots: Array<[number, number, number]> = [
+      [-6.8, -14.0, 1.05],
+      [6.9, -68.0, 1.0],
+      [-10.2, 16.5, 1.15],
+      [10.8, 16.2, 1.2],
+      [22.0, -127.0, 3.05],
+    ];
+    ravenSpots.forEach(([rx, rz, yOff], idx) => {
+      const mat = idx % 2 === 0 ? this.ravenPropMat0! : this.ravenPropMat1!;
+      const m = placeProp(ravenGeo, mat, rx, rz, 0.36, 0.92, false, yOff);
+      this.animatedPropSprites.push({ mesh: m, kind: 'raven', offset: idx % 2 });
+    });
+  }
+
   private buildAshParticles(textures: ProceduralTextureSet): void {
     const geo = new THREE.BufferGeometry();
     this.ashPositions = new Float32Array(ASH_PARTICLE_COUNT * 3);
@@ -1917,8 +2252,8 @@ export class DarkFantasyWorld {
         Math.sin(elapsedTime * 7.3 + t.phase) * 0.12 +
         Math.sin(elapsedTime * 13.7 + t.phase * 1.7) * 0.08;
       t.light.intensity = t.baseIntensity * (1 + wave);
-      const scale = 1 + wave * 0.45;
-      t.flameMesh.scale.set(scale, 1.35 + wave * 0.5, scale);
+      const scale = 1 + wave * 0.35;
+      t.flameMesh.scale.set(scale, 1.0 + wave * 0.35, 1);
     }
 
     // Animate Cinzavale structures, moat, drawbridge, and Forgotten Path runes
@@ -1981,6 +2316,7 @@ export class DarkFantasyWorld {
     if (this.skyMat) {
       this.skyMat.uniforms.uEclipseAmount.value = eclipseIntensity;
       this.skyMat.uniforms.uHorizonFissure.value = vorgrathDefeated ? 1.0 : 0.0;
+      this.skyMat.uniforms.uTime.value = elapsedTime;
     }
 
     if (this.horizonFissureGroup && this.horizonFissureMat) {
@@ -2022,6 +2358,38 @@ export class DarkFantasyWorld {
 
     const watchNorth = cityReactionActive || vorgrathDefeated || eclipseIntensity > 0.55;
     this.cityNpcs.update(dt, elapsedTime, playerX, playerZ, watchNorth);
+  }
+
+  updateBillboards(cameraPos: THREE.Vector3, elapsedTime = 0): void {
+    if (this.brazierFlameMat) {
+      const flameFrame: 0 | 1 = Math.floor(elapsedTime * 8) % 2 === 0 ? 0 : 1;
+      if (flameFrame !== this.brazierFlameFrame) {
+        this.brazierFlameFrame = flameFrame;
+        this.brazierFlameMat.map = getFlameSpriteTexture('amber', flameFrame);
+        this.brazierFlameMat.needsUpdate = true;
+      }
+    }
+    for (let i = 0; i < this.torches.length; i++) {
+      orientBillboardY(this.torches[i].flameMesh, cameraPos);
+    }
+
+    const animStep = Math.floor(elapsedTime * 2.2);
+    if (animStep !== this.lastPropAnimFrame && this.grassPropMat0 && this.grassPropMat1 && this.ravenPropMat0 && this.ravenPropMat1) {
+      this.lastPropAnimFrame = animStep;
+      for (let i = 0; i < this.animatedPropSprites.length; i++) {
+        const entry = this.animatedPropSprites[i];
+        const useAlt = (animStep + entry.offset) % 2 === 1;
+        if (entry.kind === 'grass') {
+          entry.mesh.material = useAlt ? this.grassPropMat1 : this.grassPropMat0;
+        } else {
+          entry.mesh.material = useAlt ? this.ravenPropMat1 : this.ravenPropMat0;
+        }
+      }
+    }
+
+    for (let i = 0; i < this.propBillboards.length; i++) {
+      orientBillboardY(this.propBillboards[i], cameraPos);
+    }
   }
 
   dispose(): void {

@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { clampNumber, dampAngle, terrainHeightAt } from '../math';
+import { dampAngle, terrainHeightAt } from '../math';
+import {
+  getCitizenSpriteTexture,
+  orientBillboardY,
+  resolveBillboardDirection,
+} from '../engine/PixelSpriteFactory';
 
 export type CitizenRole =
   | 'guard_patrol'
@@ -16,10 +21,9 @@ interface CitizenInstance {
   id: string;
   role: CitizenRole;
   group: THREE.Group;
-  leftArm: THREE.Mesh;
-  rightArm: THREE.Mesh;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
+  spriteMesh: THREE.Mesh;
+  spriteMat: THREE.MeshStandardMaterial;
+  animFrame: 0 | 1;
   homeX: number;
   homeZ: number;
   patrolRadius: number;
@@ -35,24 +39,14 @@ export class CinzavaleNpcSystem {
   readonly group = new THREE.Group();
   readonly citizens: CitizenInstance[] = [];
 
-  private readonly bodyGeo = new THREE.BoxGeometry(0.46, 0.74, 0.28);
-  private readonly headGeo = new THREE.BoxGeometry(0.32, 0.34, 0.32);
-  private readonly limbGeo = new THREE.BoxGeometry(0.15, 0.56, 0.16);
-  private readonly helmetGeo = new THREE.ConeGeometry(0.24, 0.28, 6);
-  private readonly skinMat = new THREE.MeshStandardMaterial({ color: 0xb5957b, roughness: 0.75 });
-  private readonly steelMat = new THREE.MeshStandardMaterial({ color: 0x5c6470, roughness: 0.45, metalness: 0.7 });
-
-  private readonly roleMats: Record<CitizenRole, THREE.MeshStandardMaterial> = {
-    guard_patrol: new THREE.MeshStandardMaterial({ color: 0x3b4858, roughness: 0.6, metalness: 0.45 }),
-    guard_gate: new THREE.MeshStandardMaterial({ color: 0x4b5361, roughness: 0.55, metalness: 0.55 }),
-    blacksmith: new THREE.MeshStandardMaterial({ color: 0x45281c, roughness: 0.85 }),
-    merchant: new THREE.MeshStandardMaterial({ color: 0x5b3b28, roughness: 0.85 }),
-    innkeeper: new THREE.MeshStandardMaterial({ color: 0x5e282d, roughness: 0.85 }),
-    patron: new THREE.MeshStandardMaterial({ color: 0x353c46, roughness: 0.88 }),
-    instructor: new THREE.MeshStandardMaterial({ color: 0x622626, roughness: 0.65, metalness: 0.35 }),
-    citizen: new THREE.MeshStandardMaterial({ color: 0x414842, roughness: 0.9 }),
-    worker: new THREE.MeshStandardMaterial({ color: 0x4d4332, roughness: 0.88 }),
-  };
+  private readonly spriteGeo = new THREE.PlaneGeometry(1.9, 1.9);
+  private readonly shadowGeo = new THREE.CircleGeometry(0.42, 10);
+  private readonly shadowMat = new THREE.MeshBasicMaterial({
+    color: 0x05060a,
+    transparent: true,
+    opacity: 0.48,
+    depthWrite: false,
+  });
 
   constructor() {
     this.spawnAllCitizens();
@@ -73,49 +67,30 @@ export class CinzavaleNpcSystem {
     g.position.set(x, y, z);
     g.rotation.y = baseYaw;
 
-    const torso = new THREE.Mesh(this.bodyGeo, this.roleMats[role]);
-    torso.position.y = seated ? 0.78 : 1.02;
-    torso.castShadow = true;
+    const spriteMat = new THREE.MeshStandardMaterial({
+      map: getCitizenSpriteTexture(role, 'front', 0, seated),
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.88,
+      metalness: 0.06,
+    });
+    const spriteMesh = new THREE.Mesh(this.spriteGeo, spriteMat);
+    spriteMesh.position.y = seated ? 0.78 : 0.94;
 
-    const head = new THREE.Mesh(this.headGeo, this.skinMat);
-    head.position.y = seated ? 1.35 : 1.59;
-    head.castShadow = true;
+    const shadow = new THREE.Mesh(this.shadowGeo, this.shadowMat);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.02;
 
-    const leftArm = new THREE.Mesh(this.limbGeo, this.roleMats[role]);
-    leftArm.position.set(-0.32, seated ? 0.8 : 1.02, 0);
-    const rightArm = new THREE.Mesh(this.limbGeo, this.roleMats[role]);
-    rightArm.position.set(0.32, seated ? 0.8 : 1.02, 0);
-
-    const leftLeg = new THREE.Mesh(this.limbGeo, this.roleMats[role]);
-    leftLeg.position.set(-0.12, seated ? 0.42 : 0.36, seated ? 0.22 : 0);
-    if (seated) leftLeg.rotation.x = -Math.PI * 0.45;
-    const rightLeg = new THREE.Mesh(this.limbGeo, this.roleMats[role]);
-    rightLeg.position.set(0.12, seated ? 0.42 : 0.36, seated ? 0.22 : 0);
-    if (seated) rightLeg.rotation.x = -Math.PI * 0.45;
-
-    g.add(torso, head, leftArm, rightArm, leftLeg, rightLeg);
-
-    if (role === 'guard_patrol' || role === 'guard_gate' || role === 'instructor') {
-      const helm = new THREE.Mesh(this.helmetGeo, this.steelMat);
-      helm.position.y = seated ? 1.58 : 1.82;
-      const spear = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.1, 6), this.steelMat);
-      spear.position.set(0.36, 1.15, 0.14);
-      g.add(helm, spear);
-    } else if (role === 'blacksmith') {
-      const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.44, 0.22), this.steelMat);
-      hammer.position.set(0.36, 0.72, 0.25);
-      g.add(hammer);
-    }
+    g.add(shadow, spriteMesh);
 
     this.group.add(g);
     this.citizens.push({
       id,
       role,
       group: g,
-      leftArm,
-      rightArm,
-      leftLeg,
-      rightLeg,
+      spriteMesh,
+      spriteMat,
+      animFrame: 0,
       homeX: x,
       homeZ: z,
       patrolRadius,
@@ -174,18 +149,14 @@ export class CinzavaleNpcSystem {
     for (let i = 0; i < this.citizens.length; i++) {
       const c = this.citizens[i];
       const distSq = (c.curX - playerX) * (c.curX - playerX) + (c.curZ - playerZ) * (c.curZ - playerZ);
-      // Distance culling beyond 68m for crisp city framerate
-      if (distSq > 68 * 68) {
+      if (distSq > 72 * 72) {
         c.group.visible = false;
         continue;
       }
       c.group.visible = true;
 
       if (c.role === 'blacksmith') {
-        // Rhythmic hammering over the anvil
-        const strike = Math.max(0, Math.sin(elapsedTime * 5.2 + c.phase));
-        c.rightArm.rotation.x = -0.35 - strike * 1.15;
-        c.leftArm.rotation.x = -0.25;
+        c.animFrame = Math.sin(elapsedTime * 5.2 + c.phase) > 0.1 ? 1 : 0;
       } else if (c.patrolRadius > 0.2 && !lookNorthInAlarm) {
         const ang = elapsedTime * (c.patrolSpeed / Math.max(2, c.patrolRadius)) + c.phase;
         const targetX = c.homeX + Math.cos(ang) * c.patrolRadius;
@@ -198,21 +169,33 @@ export class CinzavaleNpcSystem {
         if (Math.hypot(vx, vz) > 0.001) {
           c.group.rotation.y = dampAngle(c.group.rotation.y, Math.atan2(vx, vz), 8, dt);
         }
-        const stride = Math.sin(elapsedTime * 5.6 + c.phase) * 0.42;
-        c.leftLeg.rotation.x = stride;
-        c.rightLeg.rotation.x = -stride;
-        c.leftArm.rotation.x = -stride * 0.7;
-        c.rightArm.rotation.x = stride * 0.7;
+        c.animFrame = Math.floor((elapsedTime * 3.8 + c.phase) % 2) === 0 ? 0 : 1;
       } else {
-        const idleSway = Math.sin(elapsedTime * 1.6 + c.phase) * 0.05;
-        c.leftArm.rotation.x = idleSway;
-        c.rightArm.rotation.x = -idleSway;
+        c.animFrame = Math.floor((elapsedTime * 1.4 + c.phase) % 2) === 0 ? 0 : 1;
         if (lookNorthInAlarm) {
           c.group.rotation.y = dampAngle(c.group.rotation.y, Math.PI, 4, dt);
-        } else {
-          c.group.rotation.y = clampNumber(c.group.rotation.y, -Math.PI * 2, Math.PI * 2);
         }
       }
+    }
+  }
+
+  updateBillboards(cameraPos: THREE.Vector3): void {
+    for (let i = 0; i < this.citizens.length; i++) {
+      const c = this.citizens[i];
+      if (!c.group.visible) continue;
+      const { dir, flipX } = resolveBillboardDirection(
+        c.group.rotation.y,
+        c.curX,
+        c.curZ,
+        cameraPos.x,
+        cameraPos.z,
+      );
+      const tex = getCitizenSpriteTexture(c.role, dir, c.animFrame, c.seated);
+      if (c.spriteMat.map !== tex) {
+        c.spriteMat.map = tex;
+        c.spriteMat.needsUpdate = true;
+      }
+      orientBillboardY(c.spriteMesh, cameraPos, flipX, 1);
     }
   }
 }

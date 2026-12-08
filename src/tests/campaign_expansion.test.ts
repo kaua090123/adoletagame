@@ -120,7 +120,7 @@ describe('ECLIPSE — Campaign Expansion, Weapons, Cinzavale, Secrets & Dynamic 
     expect(initialObstacles.some((o) => o.id === 'plaza-fountain')).toBe(true);
     expect(initialObstacles.some((o) => o.id === 'forja-real-wn')).toBe(true);
     expect(initialObstacles.some((o) => o.id === 'taverna-corvo-cinzento-ws')).toBe(true);
-    expect(initialObstacles.some((o) => o.id === 'cinzavale-belltower')).toBe(true);
+    expect(initialObstacles.some((o) => o.id === 'cinzavale-bell-shrine')).toBe(true);
     expect(initialObstacles.some((o) => o.id === 'tower-gate-l')).toBe(true);
     expect(initialObstacles.some((o) => o.id === 'tower-gate-r')).toBe(true);
     expect(initialObstacles.some((o) => o.id === 'plaza-notice-board')).toBe(true);

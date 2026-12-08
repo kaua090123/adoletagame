@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { CampaignSaveState } from '../campaign/CampaignState';
 import { terrainHeightAt } from '../math';
+import {
+  getWandererSpriteTexture,
+  orientBillboardY,
+  resolveBillboardDirection,
+} from '../engine/PixelSpriteFactory';
 
 export type WandererSpotId = 'city_plaza' | 'causeway_ruins' | 'sanctum_approach';
 
@@ -208,32 +213,24 @@ export class MysteriousNpcRenderer {
   readonly group = new THREE.Group();
   private readonly lanternPivot = new THREE.Group();
   private readonly beaconRing: THREE.Mesh;
-  private readonly cloakMesh: THREE.Mesh;
-  private readonly headMesh: THREE.Mesh;
+  private readonly spriteMesh: THREE.Mesh;
+  private readonly spriteMat: THREE.MeshStandardMaterial;
   private readonly lanternLight: THREE.PointLight;
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
 
   private currentSpot: WandererSpot = WANDERER_SPOTS.city_plaza;
+  private animFrame: 0 | 1 = 0;
 
   constructor() {
     this.group.name = 'ErranteDasCinzasNPC';
 
-    const cloakMat = new THREE.MeshStandardMaterial({
-      color: 0x202634,
-      roughness: 0.9,
+    this.spriteMat = new THREE.MeshStandardMaterial({
+      map: getWandererSpriteTexture('front', 0),
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.85,
       metalness: 0.08,
-    });
-    const trimMat = new THREE.MeshStandardMaterial({
-      color: 0xb68d52,
-      roughness: 0.35,
-      metalness: 0.72,
-    });
-    const lanternMat = new THREE.MeshStandardMaterial({
-      color: 0xffd082,
-      emissive: 0xd9842b,
-      emissiveIntensity: 1.9,
-      roughness: 0.25,
     });
     const beaconMat = new THREE.MeshBasicMaterial({
       color: 0xebd093,
@@ -242,41 +239,36 @@ export class MysteriousNpcRenderer {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x05060a,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+    });
 
-    const robeGeo = new THREE.ConeGeometry(0.46, 1.55, 8);
-    const cowlGeo = new THREE.ConeGeometry(0.24, 0.42, 7);
-    const staffGeo = new THREE.CylinderGeometry(0.028, 0.036, 1.95, 6);
-    const lanternGeo = new THREE.OctahedronGeometry(0.11, 0);
+    const spriteGeo = new THREE.PlaneGeometry(2.05, 2.05);
     const ringGeo = new THREE.RingGeometry(0.22, 0.3, 18);
+    const shadowGeo = new THREE.CircleGeometry(0.48, 12);
 
-    this.geometries.push(robeGeo, cowlGeo, staffGeo, lanternGeo, ringGeo);
-    this.materials.push(cloakMat, trimMat, lanternMat, beaconMat);
+    this.geometries.push(spriteGeo, ringGeo, shadowGeo);
+    this.materials.push(this.spriteMat, beaconMat, shadowMat);
 
-    this.cloakMesh = new THREE.Mesh(robeGeo, cloakMat);
-    this.cloakMesh.position.y = 0.78;
-    this.cloakMesh.castShadow = true;
+    this.spriteMesh = new THREE.Mesh(spriteGeo, this.spriteMat);
+    this.spriteMesh.position.y = 1.02;
 
-    this.headMesh = new THREE.Mesh(cowlGeo, cloakMat);
-    this.headMesh.position.set(0, 1.68, 0.04);
-    this.headMesh.rotation.x = 0.16;
-    this.headMesh.castShadow = true;
-
-    const staff = new THREE.Mesh(staffGeo, trimMat);
-    staff.position.set(-0.42, 0.96, 0.18);
-    staff.rotation.z = 0.08;
-    staff.castShadow = true;
+    const shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
+    shadowDisc.rotation.x = -Math.PI / 2;
+    shadowDisc.position.y = 0.02;
 
     this.lanternPivot.position.set(-0.48, 1.78, 0.22);
-    const lanternCore = new THREE.Mesh(lanternGeo, lanternMat);
-    lanternCore.position.y = -0.18;
     this.lanternLight = new THREE.PointLight(0xffb559, 4.0, 9.5, 1.6);
     this.lanternLight.position.y = -0.2;
-    this.lanternPivot.add(lanternCore, this.lanternLight);
+    this.lanternPivot.add(this.lanternLight);
 
     this.beaconRing = new THREE.Mesh(ringGeo, beaconMat);
     this.beaconRing.position.set(0, 2.28, 0);
 
-    this.group.add(this.cloakMesh, this.headMesh, staff, this.lanternPivot, this.beaconRing);
+    this.group.add(shadowDisc, this.spriteMesh, this.lanternPivot, this.beaconRing);
     this.setSpot(WANDERER_SPOTS.city_plaza);
   }
 
@@ -304,11 +296,26 @@ export class MysteriousNpcRenderer {
       this.group.rotation.y = this.currentSpot.rotY;
     }
 
-    this.lanternPivot.rotation.z = Math.sin(elapsedTime * 2.1) * 0.12;
+    this.animFrame = Math.sin(elapsedTime * 2.1) > 0 ? 1 : 0;
     this.lanternLight.intensity = 3.6 + Math.sin(elapsedTime * 6.4) * 0.45;
-    this.headMesh.rotation.y = Math.sin(elapsedTime * 0.7) * 0.08;
     this.beaconRing.rotation.y = elapsedTime * 1.4;
     this.beaconRing.visible = dist <= 12;
+  }
+
+  updateBillboard(cameraPos: THREE.Vector3): void {
+    const { dir, flipX } = resolveBillboardDirection(
+      this.group.rotation.y,
+      this.currentSpot.x,
+      this.currentSpot.z,
+      cameraPos.x,
+      cameraPos.z,
+    );
+    const tex = getWandererSpriteTexture(dir, this.animFrame);
+    if (this.spriteMat.map !== tex) {
+      this.spriteMat.map = tex;
+      this.spriteMat.needsUpdate = true;
+    }
+    orientBillboardY(this.spriteMesh, cameraPos, flipX, 1);
   }
 
   dispose(): void {

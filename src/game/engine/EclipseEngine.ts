@@ -362,7 +362,7 @@ export class EclipseEngine {
 
     try {
       this.renderer = new THREE.WebGLRenderer({
-        antialias: !this.isSoftwareGl,
+        antialias: false,
         powerPreference: 'high-performance',
       });
     } catch (error) {
@@ -377,20 +377,18 @@ export class EclipseEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 0.7 : Math.min(window.devicePixelRatio, 2),
-    );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(
+    this.applyRetroResolution(
       this.mountElement.clientWidth || window.innerWidth,
-      this.mountElement.clientHeight || window.innerHeight,
+      Math.max(1, this.mountElement.clientHeight || window.innerHeight),
     );
 
     this.renderer.domElement.setAttribute('data-testid', 'eclipse-canvas');
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.imageRendering = 'pixelated';
     this.mountElement.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -1313,6 +1311,12 @@ export class EclipseEngine {
     this.hemiLight.intensity = GAME_CONFIG.atmosphere.hemiIntensity;
   }
 
+  private getCombatAimYaw(): number {
+    return this.input.isPointerLocked()
+      ? computeCameraAimYaw(this.camYaw)
+      : this.playerYaw;
+  }
+
   private handleDodgeInput(): void {
     if (this.isGameplayInputBlocked()) return;
     this.unlockAudioOnGesture();
@@ -1357,7 +1361,7 @@ export class EclipseEngine {
     if (this.isGameplayInputBlocked()) return;
     this.unlockAudioOnGesture();
     this.interruptIdleSecretIfNeeded(true);
-    const aimYaw = computeCameraAimYaw(this.camYaw);
+    const aimYaw = this.getCombatAimYaw();
     const atkRes = this.combat.tryStartAttack(type, aimYaw);
     if (atkRes.drewSword) {
       this.sound.playSwordDraw();
@@ -1381,7 +1385,7 @@ export class EclipseEngine {
       this.pushHudSnapshot(true);
       return;
     }
-    const aimYaw = computeCameraAimYaw(this.camYaw);
+    const aimYaw = this.getCombatAimYaw();
     const res = this.combat.tryStartSpecialSkill(aimYaw);
     if (res.drewSword) {
       this.sound.playSwordDraw();
@@ -1756,16 +1760,21 @@ export class EclipseEngine {
     }
   }
 
+  private applyRetroResolution(width: number, height: number): void {
+    const pixelScale = 2.5;
+    const renderW = Math.max(320, Math.round(width / pixelScale));
+    const renderH = Math.max(180, Math.round(height / pixelScale));
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(renderW, renderH, false);
+  }
+
   private readonly handleResize = (): void => {
     if (this.disposed) return;
     const width = this.mountElement.clientWidth || window.innerWidth;
     const height = Math.max(1, this.mountElement.clientHeight || window.innerHeight);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height);
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 0.7 : Math.min(window.devicePixelRatio, 2),
-    );
+    this.applyRetroResolution(width, height);
   };
 
   private startLoop(): void {
@@ -1782,6 +1791,17 @@ export class EclipseEngine {
       for (let i = 0; i < subSteps; i++) {
         this.step(stepDt, now, i === subSteps - 1);
       }
+
+      // Orient all 2D 32px pixel-art character/NPC/enemy/orb billboards toward active camera
+      this.warrior.updateBillboard(this.camera.position);
+      this.vorgrath.updateBillboard(this.camera.position);
+      this.stoneGuardians.updateBillboards(this.camera.position);
+      this.wandererNpc.updateBillboard(this.camera.position);
+      this.eclipseSpecter.updateBillboard(this.camera.position);
+      this.world.cityNpcs.updateBillboards(this.camera.position);
+      this.world.updateBillboards(this.camera.position, this.elapsedTime);
+      this.echoesAndSecrets.updateBillboards(this.camera.position, this.elapsedTime);
+
       this.renderer.render(this.scene, this.camera);
 
       if (this.isSoftwareGl) {
@@ -2301,7 +2321,7 @@ export class EclipseEngine {
         !modalOpen &&
         this.pendingEndOutcome !== 'defeat' &&
         this.input.state.isBlockingHeld();
-      const aimYaw = computeCameraAimYaw(this.camYaw);
+      const aimYaw = this.getCombatAimYaw();
       const hasAnyIdleBreakInput =
         hasMove || hasLookOrZoomInput || wantsSprint || wantsBlock || this.input.state.isDragging;
 

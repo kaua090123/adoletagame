@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GAME_CONFIG } from '../config';
-import type { ProceduralTextureSet } from '../engine/TextureFactory';
+import { createWorldBoxGeometry, type ProceduralTextureSet } from '../engine/TextureFactory';
 import {
   BIOME_SHOWCASE_ANCHORS,
   type PostVictoryFrameState,
@@ -203,7 +203,8 @@ export class BiomeShowcaseVistas {
     this.volcanicRoot.position.set(a.x, a.y, a.z);
 
     const obsidianMat = new THREE.MeshStandardMaterial({
-      color: 0x1b1518,
+      color: 0x3b3136,
+      map: textures.stoneAlbedo,
       bumpMap: textures.stoneBump,
       bumpScale: 0.08,
       roughness: 0.85,
@@ -211,11 +212,12 @@ export class BiomeShowcaseVistas {
       flatShading: true,
     });
     const ironMat = new THREE.MeshStandardMaterial({
-      color: 0x262429,
+      color: 0x625a58,
+      map: textures.pixelWorld?.rustIronAlbedo ?? null,
       bumpMap: textures.ironBump,
       bumpScale: 0.04,
-      roughness: 0.36,
-      metalness: 0.86,
+      roughness: 0.42,
+      metalness: 0.8,
     });
     this.volcanicMagmaMat = new THREE.MeshStandardMaterial({
       color: 0x3b0c04,
@@ -236,17 +238,19 @@ export class BiomeShowcaseVistas {
     this.materials.push(obsidianMat, ironMat, this.volcanicMagmaMat, this.volcanicEyeMat, shadowMat);
 
     // Terrain plate & magma fissures
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
     const baseGeo = new THREE.CylinderGeometry(24, 27, 1.2, 20);
     const cragGeo = new THREE.ConeGeometry(2.6, 8.5, 5);
     const fissureGeo = new THREE.PlaneGeometry(1.1, 14);
-    const pillarGeo = new THREE.BoxGeometry(2.4, 11.5, 2.4);
-    const archGeo = new THREE.BoxGeometry(10.8, 2.2, 2.6);
+    const pillarGeo = createWorldBoxGeometry(unitBoxGeo, 2.4, 11.5, 2.4, obsidianMat, 2.8);
+    const archGeo = createWorldBoxGeometry(unitBoxGeo, 10.8, 2.2, 2.6, obsidianMat, 2.8);
     const barGeo = new THREE.CylinderGeometry(0.14, 0.14, 9.2, 6);
     const chainGeo = new THREE.CylinderGeometry(0.09, 0.09, 6.2, 6);
     const silTorsoGeo = new THREE.CylinderGeometry(1.7, 2.3, 6.4, 7);
     const silHornGeo = new THREE.ConeGeometry(0.45, 2.4, 5);
     const eyeGeo = new THREE.SphereGeometry(0.22, 8, 6);
     this.geometries.push(
+      unitBoxGeo,
       baseGeo,
       cragGeo,
       fissureGeo,
@@ -283,10 +287,13 @@ export class BiomeShowcaseVistas {
 
     // Massive obsidian gate with heavy iron bars
     const pL = new THREE.Mesh(pillarGeo, obsidianMat);
+    pL.scale.set(2.4, 11.5, 2.4);
     pL.position.set(-4.3, 5.7, -2);
     const pR = new THREE.Mesh(pillarGeo, obsidianMat);
+    pR.scale.set(2.4, 11.5, 2.4);
     pR.position.set(4.3, 5.7, -2);
     const lintel = new THREE.Mesh(archGeo, obsidianMat);
+    lintel.scale.set(10.8, 2.2, 2.6);
     lintel.position.set(0, 11.4, -2);
     this.volcanicRoot.add(pL, pR, lintel);
 
@@ -332,7 +339,8 @@ export class BiomeShowcaseVistas {
     this.frozenRoot.position.set(a.x, a.y, a.z);
 
     const frostStoneMat = new THREE.MeshStandardMaterial({
-      color: 0x3b4d63,
+      color: 0x6b84a3,
+      map: textures.stoneAlbedo,
       bumpMap: textures.stoneBump,
       bumpScale: 0.05,
       roughness: 0.62,
@@ -379,14 +387,16 @@ export class BiomeShowcaseVistas {
       silMat,
     );
 
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
     const floorGeo = new THREE.CylinderGeometry(24, 27, 1.2, 20);
     const spireGeo = new THREE.ConeGeometry(1.8, 12.5, 5);
-    const archPillarGeo = new THREE.BoxGeometry(2.2, 12.2, 2.2);
+    const archPillarGeo = createWorldBoxGeometry(unitBoxGeo, 2.2, 12.2, 2.2, frostStoneMat, 2.8);
     const archTopGeo = new THREE.ConeGeometry(5.6, 4.4, 4);
     const veilGeo = new THREE.PlaneGeometry(16, 10);
     const silBodyGeo = new THREE.ConeGeometry(2.6, 8.8, 6);
     const eyeGeo = new THREE.SphereGeometry(0.2, 8, 6);
     this.geometries.push(
+      unitBoxGeo,
       floorGeo,
       spireGeo,
       archPillarGeo,
@@ -411,8 +421,10 @@ export class BiomeShowcaseVistas {
     }
 
     const pL = new THREE.Mesh(archPillarGeo, frostStoneMat);
+    pL.scale.set(2.2, 12.2, 2.2);
     pL.position.set(-4.1, 6.0, -2);
     const pR = new THREE.Mesh(archPillarGeo, frostStoneMat);
+    pR.scale.set(2.2, 12.2, 2.2);
     pR.position.set(4.1, 6.0, -2);
     const crest = new THREE.Mesh(archTopGeo, iceMat);
     crest.position.set(0, 13.4, -2);
@@ -550,7 +562,8 @@ export class BiomeShowcaseVistas {
     this.abyssRoot.position.set(a.x, a.y, a.z);
 
     const abyssStoneMat = new THREE.MeshStandardMaterial({
-      color: 0x100e17,
+      color: 0x352f47,
+      map: textures.stoneAlbedo,
       bumpMap: textures.stoneBump,
       bumpScale: 0.06,
       roughness: 0.8,
@@ -576,14 +589,16 @@ export class BiomeShowcaseVistas {
     });
     this.materials.push(abyssStoneMat, this.abyssVortexMat, this.abyssEyeMat, silMat);
 
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
     const floorGeo = new THREE.CylinderGeometry(20, 12, 1.6, 16);
-    const monolithGeo = new THREE.BoxGeometry(1.9, 15.5, 1.9);
+    const monolithGeo = createWorldBoxGeometry(unitBoxGeo, 1.9, 15.5, 1.9, abyssStoneMat, 2.8);
     const gateArchGeo = new THREE.TorusGeometry(5.6, 0.85, 8, 28, Math.PI);
     const vortexGeo = new THREE.TorusGeometry(3.8, 0.16, 8, 32);
     const silColossusGeo = new THREE.CylinderGeometry(2.1, 3.0, 10.5, 8);
     const crownHornGeo = new THREE.ConeGeometry(0.45, 3.2, 5);
     const eyeGeo = new THREE.BoxGeometry(0.65, 0.14, 0.18);
     this.geometries.push(
+      unitBoxGeo,
       floorGeo,
       monolithGeo,
       gateArchGeo,
@@ -601,14 +616,17 @@ export class BiomeShowcaseVistas {
       const side = i < 3 ? -1 : 1;
       const idx = i % 3;
       const mono = new THREE.Mesh(monolithGeo, abyssStoneMat);
+      mono.scale.set(1.9, 15.5, 1.9);
       mono.position.set(side * (7.5 + idx * 3.8), 6.8, -idx * 3.5 + 2.5);
       mono.rotation.z = side * -0.09;
       this.abyssRoot.add(mono);
     }
 
     const gateL = new THREE.Mesh(monolithGeo, abyssStoneMat);
+    gateL.scale.set(1.9, 15.5, 1.9);
     gateL.position.set(-5.6, 6.2, -3.0);
     const gateR = new THREE.Mesh(monolithGeo, abyssStoneMat);
+    gateR.scale.set(1.9, 15.5, 1.9);
     gateR.position.set(5.6, 6.2, -3.0);
     const gateArc = new THREE.Mesh(gateArchGeo, abyssStoneMat);
     gateArc.position.set(0, 10.2, -3.0);

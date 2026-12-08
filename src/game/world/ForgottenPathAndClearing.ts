@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GAME_CONFIG, type WorldObstacle } from '../config';
 import { forgottenPathCenterX, terrainHeightAt } from '../math';
+import { createWorldBoxGeometry, type ProceduralTextureSet } from '../engine/TextureFactory';
 
 export interface PathLoreNoteTarget {
   id: string;
@@ -20,11 +21,12 @@ export class ForgottenPathAndClearing {
 
   private readonly unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
   private readonly unitCylGeo = new THREE.CylinderGeometry(1, 1, 1, 8);
-  private readonly stoneMat = new THREE.MeshStandardMaterial({ color: 0x2f343f, roughness: 0.94, metalness: 0.08 });
-  private readonly darkStoneMat = new THREE.MeshStandardMaterial({ color: 0x1d2029, roughness: 0.96, metalness: 0.1 });
-  private readonly charredWoodMat = new THREE.MeshStandardMaterial({ color: 0x261d17, roughness: 0.92 });
-  private readonly clothTatteredMat = new THREE.MeshStandardMaterial({ color: 0x3b3532, roughness: 0.95 });
-  private readonly rustIronMat = new THREE.MeshStandardMaterial({ color: 0x423531, roughness: 0.72, metalness: 0.45 });
+  private readonly stoneMat: THREE.MeshStandardMaterial;
+  private readonly darkStoneMat: THREE.MeshStandardMaterial;
+  private readonly runeStoneMat: THREE.MeshStandardMaterial;
+  private readonly charredWoodMat: THREE.MeshStandardMaterial;
+  private readonly clothTatteredMat: THREE.MeshStandardMaterial;
+  private readonly rustIronMat: THREE.MeshStandardMaterial;
   private readonly runeGlowMat = new THREE.MeshStandardMaterial({
     color: 0x6ea8c9,
     emissive: 0x3f7fa6,
@@ -34,7 +36,56 @@ export class ForgottenPathAndClearing {
 
   private readonly runeMeshes: THREE.Mesh[] = [];
 
-  constructor(private readonly barkMat: THREE.Material) {
+  constructor(private readonly barkMat: THREE.Material, textures?: ProceduralTextureSet) {
+    const px = textures?.pixelWorld;
+    this.stoneMat = new THREE.MeshStandardMaterial({
+      color: textures ? 0xb4bcc8 : 0x2f343f,
+      map: textures?.stoneAlbedo ?? null,
+      bumpMap: textures?.stoneBump ?? null,
+      bumpScale: 0.04,
+      roughness: 0.94,
+      metalness: 0.08,
+      flatShading: true,
+    });
+    this.darkStoneMat = new THREE.MeshStandardMaterial({
+      color: textures ? 0x7c8396 : 0x1d2029,
+      map: textures?.stoneAlbedo ?? null,
+      bumpMap: textures?.stoneBump ?? null,
+      bumpScale: 0.04,
+      roughness: 0.96,
+      metalness: 0.1,
+      flatShading: true,
+    });
+    this.runeStoneMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xaebad0 : 0x242836,
+      map: px?.runeStoneAlbedo ?? textures?.stoneAlbedo ?? null,
+      bumpMap: textures?.stoneBump ?? null,
+      bumpScale: 0.05,
+      roughness: 0.9,
+      metalness: 0.12,
+      flatShading: true,
+    });
+    this.charredWoodMat = new THREE.MeshStandardMaterial({
+      color: textures ? 0x826f60 : 0x261d17,
+      map: textures?.barkAlbedo ?? null,
+      roughness: 0.92,
+      flatShading: true,
+    });
+    this.clothTatteredMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xc2b8ae : 0x3b3532,
+      map: px?.clothTatteredAlbedo ?? null,
+      roughness: 0.95,
+      flatShading: true,
+    });
+    this.rustIronMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xa38e82 : 0x423531,
+      map: px?.rustIronAlbedo ?? null,
+      bumpMap: textures?.ironBump ?? null,
+      bumpScale: 0.03,
+      roughness: 0.72,
+      metalness: 0.45,
+      flatShading: true,
+    });
     this.buildWindingRoadAndRuins();
     this.buildExpeditionCampsAndWrecks();
     this.buildClearingRitualPerimeter();
@@ -52,7 +103,8 @@ export class ForgottenPathAndClearing {
     rotY = 0,
     rotZ = 0,
   ): THREE.Mesh {
-    const m = new THREE.Mesh(this.unitBoxGeo, mat);
+    const geo = createWorldBoxGeometry(this.unitBoxGeo, w, h, d, mat, 2.4);
+    const m = new THREE.Mesh(geo, mat);
     m.scale.set(w, h, d);
     m.position.set(x, y, z);
     m.rotation.set(0, rotY, rotZ);
@@ -113,7 +165,7 @@ export class ForgottenPathAndClearing {
       const ry = terrainHeightAt(rx, rz);
       const mono = new THREE.Group();
       mono.position.set(rx, ry, rz);
-      this.addBox(mono, 1.25, 4.2, 0.9, 0, 2.0, 0, this.darkStoneMat, side * 0.2, side * 0.06);
+      this.addBox(mono, 1.25, 4.2, 0.9, 0, 2.0, 0, this.runeStoneMat, side * 0.2, side * 0.06);
       const rune = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.8, 0.96), this.runeGlowMat);
       rune.position.y = 2.2;
       mono.add(rune);
@@ -239,7 +291,11 @@ export class ForgottenPathAndClearing {
       const z = -20 - i * 10.2;
       const sx = forgottenPathCenterX(z) + (i % 2 === 0 ? -2.9 : 2.9);
       const sy = terrainHeightAt(sx, z);
-      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.25, 0.16), this.rustIronMat);
+      const blade = new THREE.Mesh(
+        createWorldBoxGeometry(this.unitBoxGeo, 0.08, 1.25, 0.16, this.rustIronMat, 1.0),
+        this.rustIronMat,
+      );
+      blade.scale.set(0.08, 1.25, 0.16);
       blade.position.set(sx, sy + 0.5, z);
       blade.rotation.set(0.22, i * 0.7, -0.18);
       blade.castShadow = true;
@@ -263,7 +319,7 @@ export class ForgottenPathAndClearing {
       const ang = (i / 12) * Math.PI * 2;
       const rx = ax + Math.cos(ang) * 7.6;
       const rz = az + Math.sin(ang) * 7.6;
-      this.addBox(this.group, 1.4, 0.16, 0.95, rx, ay + 0.04, rz, this.darkStoneMat, -ang);
+      this.addBox(this.group, 1.4, 0.16, 0.95, rx, ay + 0.05, rz, this.darkStoneMat, -ang);
     }
 
     // Perimeter Monoliths & Heavy Boulders framing the 22.5m clearing

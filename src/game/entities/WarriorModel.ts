@@ -3,6 +3,14 @@ import type { ProceduralTextureSet } from '../engine/TextureFactory';
 import type { PlayerCombatSnapshot } from '../combat/CombatSystem';
 import type { IdlePoseState } from '../player/PlayerIdleInteraction';
 import { clampNumber, dampNumber, lerpNumber, normalizeAngle, smoothstep } from '../math';
+import {
+  getWarriorSpriteTexture,
+  orientBillboardY,
+  resolveBillboardDirection,
+  syncSpriteShadowMaterial,
+  type SpriteViewElevation,
+  type WarriorSpritePose,
+} from '../engine/PixelSpriteFactory';
 
 interface WarriorPose {
   rigY: number;
@@ -160,6 +168,8 @@ export class WarriorModel {
   private readonly bladeTrailMat: THREE.MeshBasicMaterial;
   private readonly armorMat: THREE.MeshStandardMaterial;
   private readonly shieldTrimMat: THREE.MeshStandardMaterial;
+  private readonly spriteMesh: THREE.Mesh;
+  private readonly spriteMat: THREE.MeshStandardMaterial;
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
@@ -175,6 +185,9 @@ export class WarriorModel {
   private shieldFlashTimer = 0;
   private deathAnimTimer = 0;
   private initializedPose = false;
+  private currentSpritePose: WarriorSpritePose = 'idle0';
+  private currentSpriteWeapon: 'sword' | 'hammer' = 'sword';
+  private currentJumpOffsetY = 0;
 
   constructor(textures: ProceduralTextureSet) {
     this.root.name = 'DarkWarrior';
@@ -737,6 +750,30 @@ export class WarriorModel {
     this.teluricGroup.visible = false;
     this.worldEffectsGroup.add(this.teluricGroup);
 
+    // Hide 3D skeletal sub-meshes from main camera (layer 0) without altering .visible flags used by tests
+    this.pelvisPivot.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.layers.set(2);
+      }
+    });
+
+    // 2D 32x32 Pixel-Art Billboard Sprite for Ethra-style 2.5D character rendering
+    const spriteGeo = new THREE.PlaneGeometry(1.96, 1.96);
+    this.spriteMat = new THREE.MeshStandardMaterial({
+      map: getWarriorSpriteTexture('front', 'idle0', 'sword'),
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.85,
+      metalness: 0.08,
+    });
+    this.geometries.push(spriteGeo);
+    this.materials.push(this.spriteMat);
+    this.spriteMesh = new THREE.Mesh(spriteGeo, this.spriteMat);
+    this.spriteMesh.position.y = 0.96;
+    this.spriteMesh.castShadow = true;
+    syncSpriteShadowMaterial(this.spriteMesh, this.spriteMat.map!);
+    this.root.add(this.spriteMesh);
+
     this.applyPoseToRig();
   }
 
@@ -807,11 +844,17 @@ export class WarriorModel {
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
       this.armorMat.emissive.setHex(this.hitFlashTimer > 0 ? 0xa3261b : 0x000000);
       this.armorMat.emissiveIntensity = this.hitFlashTimer > 0 ? 1.15 : 0;
+      this.spriteMat.emissive.setHex(this.hitFlashTimer > 0 ? 0xa3261b : 0x000000);
+      this.spriteMat.emissiveIntensity = this.hitFlashTimer > 0 ? 1.25 : 0;
     }
     if (this.shieldFlashTimer > 0) {
       this.shieldFlashTimer = Math.max(0, this.shieldFlashTimer - dt);
       this.shieldTrimMat.emissive.setHex(this.shieldFlashTimer > 0 ? 0xffb347 : 0x000000);
       this.shieldTrimMat.emissiveIntensity = this.shieldFlashTimer > 0 ? 1.35 : 0;
+      if (this.hitFlashTimer <= 0) {
+        this.spriteMat.emissive.setHex(this.shieldFlashTimer > 0 ? 0xffb347 : 0x000000);
+        this.spriteMat.emissiveIntensity = this.shieldFlashTimer > 0 ? 1.2 : 0;
+      }
     }
 
     const state = combat.actionState;
@@ -966,6 +1009,71 @@ export class WarriorModel {
     }
 
     this.applyPoseToRig();
+
+    // Select 64x64 pixel-art animation frame
+    this.currentSpriteWeapon = usingHammer ? 'hammer' : 'sword';
+    this.currentJumpOffsetY = Math.max(-0.18, this.currentPose.rigY * 0.45);
+    if (state === 'dead') {
+      this.currentSpritePose = 'dead';
+    } else if (state === 'hurt') {
+      this.currentSpritePose = 'hurt';
+    } else if (state === 'dodging') {
+      const dp = combat.dodgeProgress;
+      this.currentSpritePose = dp < 0.3 ? 'dodge0' : dp < 0.72 ? 'dodge1' : 'dodge2';
+    } else if (state === 'attack_special') {
+      this.currentSpritePose = 'special';
+    } else if (state === 'attack_heavy') {
+      this.currentSpritePose = 'heavy';
+    } else if (state === 'attack_light_1' || state === 'attack_light_3') {
+      this.currentSpritePose = 'attack1';
+    } else if (state === 'attack_light_2') {
+      this.currentSpritePose = 'attack2';
+    } else if (combat.jumpState === 'airborne') {
+      this.currentSpritePose = 'jump';
+    } else if (combat.isBlocking) {
+      this.currentSpritePose = 'block';
+    } else if (horizontalSpeed > 0.35) {
+      const walkFrames: WarriorSpritePose[] = ['walk0', 'walk1', 'walk2', 'walk3'];
+      const wf = Math.floor((elapsedTime * (horizontalSpeed > 4.2 ? 9.5 : 6.2)) % 4);
+      this.currentSpritePose = walkFrames[wf];
+    } else {
+      const idleFrames: WarriorSpritePose[] = ['idle0', 'idle1', 'idle2', 'idle1'];
+      this.currentSpritePose = idleFrames[Math.floor(elapsedTime * 2.6) % 4];
+    }
+  }
+
+  updateBillboard(cameraPos: THREE.Vector3): void {
+    const { dir, flipX } = resolveBillboardDirection(
+      this.root.rotation.y,
+      this.root.position.x,
+      this.root.position.z,
+      cameraPos.x,
+      cameraPos.z,
+    );
+    const horizDist = Math.hypot(
+      cameraPos.x - this.root.position.x,
+      cameraPos.z - this.root.position.z,
+    );
+    const camPitch = Math.atan2(
+      cameraPos.y - (this.root.position.y + 0.95),
+      Math.max(0.15, horizDist),
+    );
+    const elev: SpriteViewElevation = camPitch > 0.56 ? 'top' : 'level';
+    const pitchTilt = elev === 'top' ? Math.min(0.46, (camPitch - 0.38) * 0.68) : 0;
+
+    const tex = getWarriorSpriteTexture(
+      dir,
+      this.currentSpritePose,
+      this.currentSpriteWeapon,
+      elev,
+    );
+    if (this.spriteMat.map !== tex) {
+      this.spriteMat.map = tex;
+      this.spriteMat.needsUpdate = true;
+      syncSpriteShadowMaterial(this.spriteMesh, tex);
+    }
+    this.spriteMesh.position.y = 0.96 + this.currentJumpOffsetY;
+    orientBillboardY(this.spriteMesh, cameraPos, flipX, 1, pitchTilt);
   }
 
   private updateBladeTrail(
@@ -2065,6 +2173,9 @@ export class WarriorModel {
     }
     for (const mat of this.materials) {
       mat.dispose();
+    }
+    if (this.spriteMesh.customDepthMaterial instanceof THREE.Material) {
+      this.spriteMesh.customDepthMaterial.dispose();
     }
   }
 }

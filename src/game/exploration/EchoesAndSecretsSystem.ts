@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { CampaignSaveState, DeathEchoRecord } from '../campaign/CampaignState';
 import { GAME_CONFIG } from '../config';
 import { terrainHeightAt } from '../math';
+import { getFlameSpriteTexture, getOrbSpriteTexture, orientBillboardY } from '../engine/PixelSpriteFactory';
 
 export interface EchoLoreEntry {
   id: string;
@@ -125,14 +126,17 @@ export class EchoesAndSecretsRenderer {
   private readonly materials: THREE.Material[] = [];
 
   private readonly bloodstainGroup = new THREE.Group();
+  private readonly bloodstainSprite: THREE.Mesh;
   private readonly bloodstainLight: THREE.PointLight;
   private readonly echoNodes = new Map<string, { group: THREE.Group; orb: THREE.Mesh }>();
   private readonly echoOrbGeo: THREE.BufferGeometry;
-  private readonly echoOrbMat: THREE.MeshStandardMaterial;
+  private readonly echoOrbMat: THREE.MeshBasicMaterial;
   private readonly echoRingMat: THREE.MeshBasicMaterial;
 
   private readonly puzzleWestFlame: THREE.Mesh;
   private readonly puzzleEastFlame: THREE.Mesh;
+  private readonly puzzleFlameMat: THREE.MeshBasicMaterial;
+  private puzzleFlameFrame: 0 | 1 = 0;
   private readonly chestLidPivot = new THREE.Group();
   private readonly chestGlowMesh: THREE.Mesh;
   private readonly eclipseRuneMat: THREE.MeshStandardMaterial;
@@ -141,14 +145,14 @@ export class EchoesAndSecretsRenderer {
   constructor() {
     this.group.name = 'EchoesAndSecretsGroup';
 
-    // 1. Bloodstain Ash Recovery Orb
-    const ashCoreGeo = new THREE.OctahedronGeometry(0.32, 0);
+    // 1. Bloodstain Ash Recovery Orb (32px 2D sprite billboard)
+    const ashCoreGeo = new THREE.PlaneGeometry(1.15, 1.15);
     const ashRingGeo = new THREE.RingGeometry(0.45, 0.72, 20);
-    const ashMat = new THREE.MeshStandardMaterial({
-      color: 0xffe29a,
-      emissive: 0xe68f2e,
-      emissiveIntensity: 2.0,
-      roughness: 0.25,
+    const ashMat = new THREE.MeshBasicMaterial({
+      map: getOrbSpriteTexture('bloodstain'),
+      transparent: true,
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
     });
     const ashRingMat = new THREE.MeshBasicMaterial({
       color: 0xffb347,
@@ -160,26 +164,24 @@ export class EchoesAndSecretsRenderer {
     this.geometries.push(ashCoreGeo, ashRingGeo);
     this.materials.push(ashMat, ashRingMat);
 
-    const ashCore = new THREE.Mesh(ashCoreGeo, ashMat);
-    ashCore.position.y = 0.85;
+    this.bloodstainSprite = new THREE.Mesh(ashCoreGeo, ashMat);
+    this.bloodstainSprite.position.y = 0.9;
     const ashRing = new THREE.Mesh(ashRingGeo, ashRingMat);
     ashRing.rotation.x = -Math.PI / 2;
     ashRing.position.y = 0.08;
     this.bloodstainLight = new THREE.PointLight(0xffaa44, 4.5, 8.5, 1.6);
     this.bloodstainLight.position.y = 1.0;
-    this.bloodstainGroup.add(ashCore, ashRing, this.bloodstainLight);
+    this.bloodstainGroup.add(this.bloodstainSprite, ashRing, this.bloodstainLight);
     this.bloodstainGroup.visible = false;
     this.group.add(this.bloodstainGroup);
 
-    // 2. Shared Echo Orb Geometries
-    this.echoOrbGeo = new THREE.OctahedronGeometry(0.24, 0);
-    this.echoOrbMat = new THREE.MeshStandardMaterial({
-      color: 0x9ec9ff,
-      emissive: 0x4b89d9,
-      emissiveIntensity: 1.5,
+    // 2. Shared Echo Orb Geometries (32px 2D sprite billboard)
+    this.echoOrbGeo = new THREE.PlaneGeometry(1.05, 1.05);
+    this.echoOrbMat = new THREE.MeshBasicMaterial({
+      map: getOrbSpriteTexture('echo'),
       transparent: true,
-      opacity: 0.88,
-      roughness: 0.2,
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
     });
     this.echoRingMat = new THREE.MeshBasicMaterial({
       color: 0x82b4f2,
@@ -191,19 +193,20 @@ export class EchoesAndSecretsRenderer {
     this.geometries.push(this.echoOrbGeo);
     this.materials.push(this.echoOrbMat, this.echoRingMat);
 
-    // 3. Puzzle Braziers (West & East ruins)
+    // 3. Puzzle Braziers (West & East ruins with 32px animated rune flame billboards)
     const ironMat = new THREE.MeshStandardMaterial({ color: 0x262830, metalness: 0.8, roughness: 0.35 });
-    const runeFlameMat = new THREE.MeshStandardMaterial({
-      color: 0x7ec8ff,
-      emissive: 0x3b86e8,
-      emissiveIntensity: 2.2,
-      roughness: 0.25,
+    this.puzzleFlameMat = new THREE.MeshBasicMaterial({
+      map: getFlameSpriteTexture('rune_blue', 0),
+      transparent: true,
+      alphaTest: 0.35,
+      side: THREE.DoubleSide,
     });
     const pedGeo = new THREE.CylinderGeometry(0.32, 0.44, 1.12, 8);
     const bowlGeo = new THREE.CylinderGeometry(0.48, 0.22, 0.3, 8);
-    const flameGeo = new THREE.DodecahedronGeometry(0.24, 0);
-    this.geometries.push(pedGeo, bowlGeo, flameGeo);
-    this.materials.push(ironMat, runeFlameMat);
+    const puzzleFlameGeo = new THREE.PlaneGeometry(0.95, 0.95);
+    const chestGlowGeo = new THREE.DodecahedronGeometry(0.24, 0);
+    this.geometries.push(pedGeo, bowlGeo, puzzleFlameGeo, chestGlowGeo);
+    this.materials.push(ironMat, this.puzzleFlameMat);
 
     const buildPuzzleBrazier = (x: number, z: number): THREE.Mesh => {
       const g = new THREE.Group();
@@ -213,8 +216,8 @@ export class EchoesAndSecretsRenderer {
       ped.castShadow = true;
       const bowl = new THREE.Mesh(bowlGeo, ironMat);
       bowl.position.y = 1.22;
-      const flame = new THREE.Mesh(flameGeo, runeFlameMat);
-      flame.position.y = 1.48;
+      const flame = new THREE.Mesh(puzzleFlameGeo, this.puzzleFlameMat);
+      flame.position.y = 1.66;
       flame.visible = false;
       g.add(ped, bowl, flame);
       this.group.add(g);
@@ -251,7 +254,7 @@ export class EchoesAndSecretsRenderer {
     chestLid.position.set(0, 0.08, 0.36);
     chestLid.castShadow = true;
     this.chestLidPivot.add(chestLid);
-    this.chestGlowMesh = new THREE.Mesh(flameGeo, chestGlowMat);
+    this.chestGlowMesh = new THREE.Mesh(chestGlowGeo, chestGlowMat);
     this.chestGlowMesh.position.y = 0.78;
     chestGroup.add(chestBase, this.chestLidPivot, this.chestGlowMesh);
     this.group.add(chestGroup);
@@ -426,18 +429,37 @@ export class EchoesAndSecretsRenderer {
 
   update(elapsedTime: number): void {
     if (this.bloodstainGroup.visible) {
-      this.bloodstainGroup.children[0].rotation.y = elapsedTime * 1.8;
-      this.bloodstainGroup.children[0].position.y = 0.85 + Math.sin(elapsedTime * 3.1) * 0.12;
+      this.bloodstainSprite.position.y = 0.9 + Math.sin(elapsedTime * 3.1) * 0.12;
       this.bloodstainLight.intensity = 4.0 + Math.sin(elapsedTime * 5.2) * 0.9;
     }
 
     for (const node of this.echoNodes.values()) {
-      node.orb.rotation.y = elapsedTime * 1.4;
       node.orb.position.y = 1.15 + Math.sin(elapsedTime * 2.6 + node.group.position.x) * 0.14;
     }
 
     if (this.chestGlowMesh.visible) {
       this.chestGlowMesh.rotation.y = elapsedTime * 1.6;
+    }
+  }
+
+  updateBillboards(cameraPos: THREE.Vector3, elapsedTime = 0): void {
+    if (this.bloodstainGroup.visible) {
+      orientBillboardY(this.bloodstainSprite, cameraPos);
+    }
+    for (const node of this.echoNodes.values()) {
+      if (node.group.visible) {
+        orientBillboardY(node.orb, cameraPos);
+      }
+    }
+    if (this.puzzleWestFlame.visible || this.puzzleEastFlame.visible) {
+      const frame: 0 | 1 = Math.floor(elapsedTime * 7) % 2 === 0 ? 0 : 1;
+      if (frame !== this.puzzleFlameFrame) {
+        this.puzzleFlameFrame = frame;
+        this.puzzleFlameMat.map = getFlameSpriteTexture('rune_blue', frame);
+        this.puzzleFlameMat.needsUpdate = true;
+      }
+      if (this.puzzleWestFlame.visible) orientBillboardY(this.puzzleWestFlame, cameraPos);
+      if (this.puzzleEastFlame.visible) orientBillboardY(this.puzzleEastFlame, cameraPos);
     }
   }
 

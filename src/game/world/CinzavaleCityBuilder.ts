@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GAME_CONFIG, type WorldObstacle } from '../config';
 import { clampNumber, dampNumber, terrainHeightAt } from '../math';
 import type { MarketStallId } from '../economy/EconomyAndServicesSystem';
+import { createWorldBoxGeometry, type ProceduralTextureSet } from '../engine/TextureFactory';
 
 export interface CityInteractableTarget {
   id: string;
@@ -71,6 +72,7 @@ export class CinzavaleCityBuilder {
   private readonly clothBlueMat: THREE.MeshStandardMaterial;
   private readonly clothGreenMat: THREE.MeshStandardMaterial;
   private readonly clothGoldMat: THREE.MeshStandardMaterial;
+  private readonly foliageMat: THREE.MeshStandardMaterial;
 
   private readonly drawbridgePivot = new THREE.Group();
   private readonly drawbridgeChainL: THREE.Mesh;
@@ -85,21 +87,90 @@ export class CinzavaleCityBuilder {
     id: 'cinzavale-drawbridge-raised-blocker',
     x: 0,
     z: GAME_CONFIG.moat.z,
-    halfWidth: GAME_CONFIG.moat.bridgeHalfWidth + 0.35,
+    halfWidth: GAME_CONFIG.moat.bridgeHalfWidth + 2.5,
     halfDepth: GAME_CONFIG.moat.halfDepth - 0.3,
   };
 
-  constructor(private readonly woodBarkMat: THREE.Material) {
-    this.stoneWallMat = new THREE.MeshStandardMaterial({ color: 0x3b404c, roughness: 0.9, metalness: 0.08 });
-    this.darkStoneMat = new THREE.MeshStandardMaterial({ color: 0x242833, roughness: 0.92, metalness: 0.1 });
-    this.plasterMat = new THREE.MeshStandardMaterial({ color: 0x625a4e, roughness: 0.88, metalness: 0.04 });
-    this.plasterWarmMat = new THREE.MeshStandardMaterial({ color: 0x716453, roughness: 0.86, metalness: 0.04 });
-    this.timberMat = new THREE.MeshStandardMaterial({ color: 0x3d2a1c, roughness: 0.86, metalness: 0.04 });
-    this.roofSlateMat = new THREE.MeshStandardMaterial({ color: 0x262c38, roughness: 0.84, metalness: 0.12 });
-    this.roofClayMat = new THREE.MeshStandardMaterial({ color: 0x4c2d23, roughness: 0.84, metalness: 0.06 });
-    this.cobbleMat = new THREE.MeshStandardMaterial({ color: 0x30343e, roughness: 0.94, metalness: 0.06 });
-    this.floorWoodMat = new THREE.MeshStandardMaterial({ color: 0x4a3423, roughness: 0.86, metalness: 0.03 });
-    this.ironMat = new THREE.MeshStandardMaterial({ color: 0x2f343d, roughness: 0.55, metalness: 0.65 });
+  constructor(private readonly woodBarkMat: THREE.Material, textures?: ProceduralTextureSet) {
+    const px = textures?.pixelWorld;
+    this.stoneWallMat = new THREE.MeshStandardMaterial({
+      color: textures ? 0xb8c0d0 : 0x3b404c,
+      map: textures?.stoneAlbedo ?? null,
+      bumpMap: textures?.stoneBump ?? null,
+      bumpScale: 0.04,
+      roughness: 0.9,
+      metalness: 0.08,
+      flatShading: true,
+    });
+    this.darkStoneMat = new THREE.MeshStandardMaterial({
+      color: textures ? 0x80879a : 0x242833,
+      map: textures?.stoneAlbedo ?? null,
+      bumpMap: textures?.stoneBump ?? null,
+      bumpScale: 0.04,
+      roughness: 0.92,
+      metalness: 0.1,
+      flatShading: true,
+    });
+    this.plasterMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xcac0ae : 0x625a4e,
+      map: px?.plasterAlbedo ?? null,
+      roughness: 0.88,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    this.plasterWarmMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xdecbb3 : 0x716453,
+      map: px?.plasterAlbedo ?? null,
+      roughness: 0.86,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    this.timberMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xc29e7d : 0x3d2a1c,
+      map: px?.timberAlbedo ?? textures?.barkAlbedo ?? null,
+      roughness: 0.86,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    this.roofSlateMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xaab6cc : 0x262c38,
+      map: px?.roofSlateAlbedo ?? null,
+      roughness: 0.84,
+      metalness: 0.12,
+      flatShading: true,
+    });
+    this.roofClayMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xcfa08c : 0x4c2d23,
+      map: px?.roofClayAlbedo ?? null,
+      roughness: 0.84,
+      metalness: 0.06,
+      flatShading: true,
+    });
+    this.cobbleMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xb4bcc8 : 0x30343e,
+      map: px?.cobbleAlbedo ?? textures?.stoneAlbedo ?? null,
+      bumpMap: textures?.stoneBump ?? null,
+      bumpScale: 0.04,
+      roughness: 0.94,
+      metalness: 0.06,
+      flatShading: true,
+    });
+    this.floorWoodMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xcca886 : 0x4a3423,
+      map: px?.timberAlbedo ?? null,
+      roughness: 0.86,
+      metalness: 0.03,
+      flatShading: true,
+    });
+    this.ironMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xaab4c4 : 0x2f343d,
+      map: px?.rustIronAlbedo ?? null,
+      bumpMap: textures?.ironBump ?? null,
+      bumpScale: 0.025,
+      roughness: 0.55,
+      metalness: 0.65,
+      flatShading: true,
+    });
     this.amberGlowMat = new THREE.MeshStandardMaterial({
       color: 0xffb35c,
       emissive: 0xe68a2e,
@@ -113,18 +184,50 @@ export class CinzavaleCityBuilder {
       roughness: 0.4,
     });
     this.waterMoatMat = new THREE.MeshStandardMaterial({
-      color: 0x162936,
+      color: px ? 0x8cc2e0 : 0x162936,
+      map: px?.waterAlbedo ?? null,
       emissive: 0x07141d,
       emissiveIntensity: 0.45,
-      roughness: 0.18,
-      metalness: 0.35,
+      roughness: 0.22,
+      metalness: 0.3,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.9,
+      flatShading: true,
     });
-    this.clothCrimsonMat = new THREE.MeshStandardMaterial({ color: 0x6b2323, roughness: 0.88 });
-    this.clothBlueMat = new THREE.MeshStandardMaterial({ color: 0x27405c, roughness: 0.88 });
-    this.clothGreenMat = new THREE.MeshStandardMaterial({ color: 0x284b36, roughness: 0.88 });
-    this.clothGoldMat = new THREE.MeshStandardMaterial({ color: 0x735624, roughness: 0.85 });
+    this.clothCrimsonMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xffffff : 0x6b2323,
+      map: px?.clothCrimsonAlbedo ?? null,
+      roughness: 0.88,
+      flatShading: true,
+    });
+    this.clothBlueMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xffffff : 0x27405c,
+      map: px?.clothBlueAlbedo ?? null,
+      roughness: 0.88,
+      flatShading: true,
+    });
+    this.clothGreenMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xffffff : 0x284b36,
+      map: px?.clothGreenAlbedo ?? null,
+      roughness: 0.88,
+      flatShading: true,
+    });
+    this.clothGoldMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xffffff : 0x735624,
+      map: px?.clothGoldAlbedo ?? null,
+      roughness: 0.85,
+      flatShading: true,
+    });
+    this.foliageMat = new THREE.MeshStandardMaterial({
+      color: px ? 0xb5cca8 : 0x243b24,
+      map: px?.foliageAlbedo ?? null,
+      roughness: 0.94,
+      flatShading: true,
+    });
+
+    this.cobbleMat.polygonOffset = true;
+    this.cobbleMat.polygonOffsetFactor = -1;
+    this.cobbleMat.polygonOffsetUnits = -1;
 
     const { chainL, chainR } = this.buildCity();
     this.drawbridgeChainL = chainL;
@@ -143,7 +246,8 @@ export class CinzavaleCityBuilder {
     castShadow = true,
     receiveShadow = true,
   ): THREE.Mesh {
-    const m = new THREE.Mesh(this.unitBoxGeo, mat);
+    const geo = createWorldBoxGeometry(this.unitBoxGeo, w, h, d, mat, 2.6);
+    const m = new THREE.Mesh(geo, mat);
     m.scale.set(w, h, d);
     m.position.set(x, y, z);
     m.castShadow = castShadow;
@@ -157,29 +261,30 @@ export class CinzavaleCityBuilder {
     const cz = GAME_CONFIG.city.z; // 100
     const baseY = terrainHeightAt(cx, cz);
 
-    // 1. Paved city streets & plazas (Central, North-South, West Forge, East Market, Barracks, South Sanctuary)
-    this.addBox(this.group, 114, 0.08, 114, cx, baseY - 0.01, cz + 3, this.darkStoneMat, false, true);
-    // Praça Central cobblestone octagon/pad
-    this.addBox(this.group, 30, 0.12, 28, cx, baseY + 0.02, cz, this.cobbleMat, false, true);
-    // Main North-South Avenue (South Gate Z=158 to North Gatehouse Z=44)
-    this.addBox(this.group, 10.5, 0.12, 114, cx, baseY + 0.02, cz + 1, this.cobbleMat, false, true);
-    // Main West-East Boulevard (Forge to Market)
-    this.addBox(this.group, 96, 0.12, 9.0, cx, baseY + 0.02, cz - 2, this.cobbleMat, false, true);
+    // 1. Intentional sparse cobblestone roads & central courtyard over grassy terrain
     // Barracks & Warehouses Northern Cross Street (z = 66)
-    this.addBox(this.group, 92, 0.11, 7.5, cx, baseY + 0.015, 66, this.cobbleMat, false, true);
-    // Tavern & Council Southern Cross Street (z = 128)
-    this.addBox(this.group, 94, 0.11, 7.5, cx, baseY + 0.015, 124, this.cobbleMat, false, true);
+    this.addBox(this.group, 86, 0.06, 5.0, cx, baseY + 0.015, 66, this.cobbleMat, false, true);
+    // Tavern & Council Southern Cross Street (z = 124)
+    this.addBox(this.group, 88, 0.06, 5.0, cx, baseY + 0.015, 124, this.cobbleMat, false, true);
+    // Main North-South Avenue (South Gate Z=158 to North Gatehouse Z=44)
+    this.addBox(this.group, 6.8, 0.06, 114, cx, baseY + 0.025, cz + 1, this.cobbleMat, false, true);
+    // Main West-East Boulevard (Forge to Market)
+    this.addBox(this.group, 88, 0.06, 5.6, cx, baseY + 0.032, cz - 2, this.cobbleMat, false, true);
+    // Compact Praça Central cobblestone courtyard around Fonte das Cinzas
+    this.addBox(this.group, 18, 0.06, 18, cx, baseY + 0.04, cz, this.cobbleMat, false, true);
+    this.addBox(this.group, 22, 0.06, 9, cx, baseY + 0.036, cz, this.cobbleMat, false, true);
+    this.addBox(this.group, 9, 0.06, 22, cx, baseY + 0.036, cz, this.cobbleMat, false, true);
 
-    // 2. Praça Central Landmark: Fonte das Cinzas, Statues, Benches, Belltower & Notice Board
+    // 2. Praça Central Landmark: Fonte das Cinzas, Statues, Bell Shrine & Notice Board
     this.buildCentralPlaza(cx, cz, baseY);
 
     // 3. Fortifications: Curtain Walls, 6 Watchtowers, Gatehouse, Water Moat & Rotating Drawbridge
     const { chainL, chainR } = this.buildWallsMoatAndDrawbridge(baseY);
 
-    // 4. Distrito da Forja (West: Enterable Forja Real + 4 artisan sheds)
+    // 4. Distrito da Forja (West: Enterable Forja Real + 4 artisan workshops)
     this.buildForgeDistrict(baseY);
 
-    // 5. Mercado e Comércio (East: 5 distinct interactive market stalls + plaza crates)
+    // 5. Mercado e Comércio (East: 5 distinct interactive market stalls + guild hall)
     this.buildMarketDistrict(baseY);
 
     // 6. Taverna "O Corvo Cinzento" & Hospedaria Wing (South-West)
@@ -194,7 +299,7 @@ export class CinzavaleCityBuilder {
     // 9. Santuário Antigo & Salão do Conselho & Villas (South / South-East)
     this.buildSanctuaryAndCouncil(baseY);
 
-    // 10. Bairro Residencial Extenso (6 Enterable Furnished Cottages + 16 outer houses + wells + secret alley chest)
+    // 10. Bairro Residencial Extenso (6 Enterable Furnished Cottages + varied outer houses + wells + secret alley chest)
     this.buildResidentialNeighborhood(baseY);
 
     // 11. Lanterns along avenues & districts
@@ -204,7 +309,7 @@ export class CinzavaleCityBuilder {
   }
 
   private buildCentralPlaza(cx: number, cz: number, y: number): void {
-    // Fonte das Cinzas at (0, 100)
+    // Fonte das Cinzas at (0, 100) — grounded pedestal cradle so orb never floats
     const fGroup = new THREE.Group();
     fGroup.position.set(cx, y, cz);
     const ring = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.6, 0.65, 14), this.stoneWallMat);
@@ -216,9 +321,12 @@ export class CinzavaleCityBuilder {
     const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.05, 3.6, 8), this.darkStoneMat);
     spire.position.y = 1.9;
     spire.castShadow = true;
-    const topOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), this.amberGlowMat);
-    topOrb.position.y = 4.15;
-    fGroup.add(ring, basinWater, spire, topOrb);
+    const cradle = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.56, 0.35, 8), this.stoneWallMat);
+    cradle.position.y = 3.65;
+    cradle.castShadow = true;
+    const topOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.52, 0), this.amberGlowMat);
+    topOrb.position.y = 3.92;
+    fGroup.add(ring, basinWater, spire, cradle, topOrb);
     this.group.add(fGroup);
     this.obstacles.push({ kind: 'circle', id: 'plaza-fountain', x: cx, z: cz, radius: 4.55 });
     this.buildings.push({ id: 'plaza-fountain', district: 'Praça Central', enterable: false, x: cx, z: cz });
@@ -229,7 +337,7 @@ export class CinzavaleCityBuilder {
       sGroup.position.set(sx, y, cz + 1.5);
       this.addBox(sGroup, 2.0, 1.2, 2.0, 0, 0.6, 0, this.darkStoneMat);
       this.addBox(sGroup, 1.0, 2.2, 0.8, 0, 2.3, 0, this.stoneWallMat);
-      this.addBox(sGroup, 0.65, 0.65, 0.65, 0, 3.75, 0, this.stoneWallMat);
+      this.addBox(sGroup, 0.65, 0.65, 0.65, 0, 3.7, 0, this.stoneWallMat);
       this.group.add(sGroup);
       this.obstacles.push({ kind: 'box', id: `plaza-statue-${sx}`, x: sx, z: cz + 1.5, halfWidth: 1.05, halfDepth: 1.05 });
     }
@@ -243,7 +351,6 @@ export class CinzavaleCityBuilder {
     this.addBox(nbGroup, 0.24, 2.4, 0.24, 1.0, 1.2, 0, this.timberMat);
     this.addBox(nbGroup, 2.2, 1.35, 0.14, 0, 1.65, 0, this.floorWoodMat);
     this.addBox(nbGroup, 2.5, 0.26, 0.65, 0, 2.48, 0, this.roofClayMat);
-    // Parchment sheets pinned on board
     this.addBox(nbGroup, 0.45, 0.55, 0.04, -0.55, 1.7, 0.09, this.plasterWarmMat, false);
     this.addBox(nbGroup, 0.48, 0.6, 0.04, 0.05, 1.65, 0.09, this.plasterMat, false);
     this.addBox(nbGroup, 0.42, 0.5, 0.04, 0.6, 1.72, 0.09, this.clothCrimsonMat, false);
@@ -258,8 +365,40 @@ export class CinzavaleCityBuilder {
       radius: 2.8,
     });
 
-    // Belltower / Campanário at (+13.5, 89)
-    this.buildWatchtower('cinzavale-belltower', 'Praça Central', 13.5, 89, y, 5.2, 14.5, true);
+    // Low grounded Memorial Bell Shrine at (+13.5, 89) replacing the giant central tower
+    this.buildBellShrine('cinzavale-bell-shrine', 13.5, 89, y);
+  }
+
+  private buildBellShrine(id: string, x: number, z: number, y: number): void {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    // Stepped stone plinth
+    this.addBox(g, 3.6, 0.4, 3.6, 0, 0.2, 0, this.darkStoneMat);
+    this.addBox(g, 2.8, 0.35, 2.8, 0, 0.57, 0, this.stoneWallMat);
+    // 4 Grounded timber posts & roof lintel
+    for (const [px, pz] of [
+      [-1.05, -1.05],
+      [1.05, -1.05],
+      [-1.05, 1.05],
+      [1.05, 1.05],
+    ]) {
+      this.addBox(g, 0.22, 2.35, 0.22, px, 1.9, pz, this.timberMat);
+    }
+    this.addBox(g, 2.55, 0.24, 2.55, 0, 3.05, 0, this.timberMat);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(2.35, 1.35, 4), this.roofSlateMat);
+    roof.rotation.y = Math.PI * 0.25;
+    roof.position.y = 3.82;
+    roof.castShadow = true;
+    g.add(roof);
+    // Iron suspension rod + Bronze Bell anchored cleanly to beam
+    this.addBox(g, 0.1, 0.65, 0.1, 0, 2.65, 0, this.ironMat, false);
+    const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.56, 0.85, 8), this.amberGlowMat);
+    bell.position.y = 2.02;
+    bell.castShadow = true;
+    g.add(bell);
+    this.group.add(g);
+    this.obstacles.push({ kind: 'box', id, x, z, halfWidth: 1.85, halfDepth: 1.85 });
+    this.buildings.push({ id, district: 'Praça Central', enterable: false, x, z });
   }
 
   private buildWallsMoatAndDrawbridge(baseY: number): { chainL: THREE.Mesh; chainR: THREE.Mesh } {
@@ -319,6 +458,7 @@ export class CinzavaleCityBuilder {
           transparent: true,
           opacity: 0.24,
           side: THREE.DoubleSide,
+          depthWrite: false,
         }),
       );
       ripple.rotation.x = -Math.PI * 0.5;
@@ -390,8 +530,8 @@ export class CinzavaleCityBuilder {
       const lGroup = new THREE.Group();
       lGroup.position.set(lx, wallY, lz);
       this.addBox(lGroup, 0.75, 0.9, 0.75, 0, 0.45, 0, this.darkStoneMat);
-      this.addBox(lGroup, 0.14, 1.1, 0.14, 0, 1.15, 0, this.ironMat);
-      this.addBox(lGroup, 0.45, 0.12, 0.12, 0.15, 1.55, 0, this.amberGlowMat);
+      this.addBox(lGroup, 0.14, 1.05, 0.14, 0, 1.25, 0, this.ironMat);
+      this.addBox(lGroup, 0.45, 0.12, 0.12, 0.16, 1.72, 0, this.amberGlowMat);
       this.group.add(lGroup);
       this.obstacles.push({ kind: 'box', id, x: lx, z: lz, halfWidth: 0.45, halfDepth: 0.45 });
       this.interactables.push({
@@ -459,11 +599,12 @@ export class CinzavaleCityBuilder {
       this.roofSlateMat,
     );
     roof.rotation.y = Math.PI * 0.25;
-    roof.position.y = height + 2.6;
+    roof.position.y = height + 2.38;
     roof.castShadow = true;
     tGroup.add(roof);
 
     if (isBelltower) {
+      this.addBox(tGroup, 0.12, 0.75, 0.12, 0, height - 0.45, 0, this.ironMat, false);
       const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.85, 1.25, 8), this.amberGlowMat);
       bell.position.y = height - 1.2;
       tGroup.add(bell);
@@ -593,9 +734,10 @@ export class CinzavaleCityBuilder {
     roof.castShadow = true;
     bGroup.add(roof);
 
-    // Interior warm lantern hanging near center
+    // Interior warm lantern suspended by iron rod from ceiling
+    this.addBox(bGroup, 0.06, 0.92, 0.06, 0, h - 0.1, 0, this.ironMat, false);
     const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.42, 0.3), this.amberGlowMat);
-    lantern.position.set(0, h - 0.55, 0);
+    lantern.position.set(0, h - 0.58, 0);
     bGroup.add(lantern);
 
     if (propsFn) {
@@ -621,18 +763,18 @@ export class CinzavaleCityBuilder {
   ): void {
     const g = new THREE.Group();
     g.position.set(x, y, z);
+    // Stone plinth foundation
+    this.addBox(g, w + 0.2, 0.36, d + 0.2, 0, 0.18, 0, this.darkStoneMat);
     this.addBox(g, w, h, d, 0, h * 0.5, 0, wallMat);
-    // Timber corner posts & beam
     this.addBox(g, w + 0.14, 0.22, d + 0.14, 0, h - 0.1, 0, this.timberMat, false);
     const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.74, 2.35, 4), roofMat);
     roof.rotation.y = Math.PI * 0.25;
-    roof.position.y = h + 1.15;
+    roof.position.y = h + 1.12;
     roof.castShadow = true;
     g.add(roof);
-    // Warm lit window accents
     this.addBox(g, 0.75, 0.85, 0.12, 0, h * 0.54, d * 0.5 + 0.04, this.amberGlowMat, false);
     if (hasChimney) {
-      this.addBox(g, 0.72, 2.2, 0.72, -w * 0.25, h + 1.2, -d * 0.2, this.darkStoneMat);
+      this.addBox(g, 0.72, 2.2, 0.72, -w * 0.25, h + 1.05, -d * 0.2, this.darkStoneMat);
     }
     this.group.add(g);
     this.obstacles.push({
@@ -642,6 +784,179 @@ export class CinzavaleCityBuilder {
       z,
       halfWidth: w * 0.5 + 0.1,
       halfDepth: d * 0.5 + 0.1,
+    });
+    this.buildings.push({ id, district, enterable: false, x, z });
+  }
+
+  /**
+   * Model 2: Steep Gabled Half-Timbered House with true 2-slope roof, shutters & flower box.
+   */
+  private buildGabledTimberHouse(
+    id: string,
+    district: string,
+    x: number,
+    z: number,
+    y: number,
+    w: number,
+    d: number,
+    h: number,
+    wallMat: THREE.Material,
+    roofMat: THREE.Material,
+    hasChimney = true,
+  ): void {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    // Stone base + main timber-framed walls
+    this.addBox(g, w + 0.26, 0.42, d + 0.26, 0, 0.21, 0, this.darkStoneMat);
+    this.addBox(g, w, h, d, 0, h * 0.5, 0, wallMat);
+    // Corner & mid timber posts
+    for (const cx of [-w * 0.48, 0, w * 0.48]) {
+      this.addBox(g, 0.2, h, 0.2, cx, h * 0.5, d * 0.5 + 0.02, this.timberMat, false);
+      this.addBox(g, 0.2, h, 0.2, cx, h * 0.5, -d * 0.5 - 0.02, this.timberMat, false);
+    }
+    this.addBox(g, w + 0.18, 0.22, d + 0.18, 0, h - 0.1, 0, this.timberMat, false);
+
+    // Gable peak triangular step walls front & back
+    const roofH = 1.85;
+    this.addBox(g, w * 0.72, roofH * 0.48, d - 0.1, 0, h + roofH * 0.22, 0, wallMat);
+    this.addBox(g, w * 0.36, roofH * 0.42, d - 0.15, 0, h + roofH * 0.58, 0, wallMat);
+
+    // Sloped pitched roof panels + ridge beam
+    const slopeLen = Math.hypot(w * 0.58, roofH);
+    const slopeAngle = Math.atan2(roofH, w * 0.54);
+    for (const side of [-1, 1]) {
+      const panelGeo = createWorldBoxGeometry(this.unitBoxGeo, slopeLen, 0.22, d + 0.85, roofMat, 2.2);
+      const panel = new THREE.Mesh(panelGeo, roofMat);
+      panel.scale.set(slopeLen, 0.22, d + 0.85);
+      panel.position.set(side * (w * 0.28), h + roofH * 0.52, 0);
+      panel.rotation.z = -side * slopeAngle;
+      panel.castShadow = true;
+      panel.receiveShadow = true;
+      g.add(panel);
+    }
+    this.addBox(g, 0.26, 0.26, d + 0.95, 0, h + roofH + 0.05, 0, this.timberMat, false);
+
+    // Front wooden door, warm shuttered windows & flower box
+    this.addBox(g, 1.15, 2.05, 0.14, -w * 0.18, 1.02, d * 0.5 + 0.05, this.floorWoodMat);
+    this.addBox(g, 0.85, 0.85, 0.12, w * 0.22, h * 0.55, d * 0.5 + 0.05, this.amberGlowMat, false);
+    this.addBox(g, 1.08, 0.26, 0.34, w * 0.22, h * 0.55 - 0.56, d * 0.5 + 0.16, this.timberMat, false);
+    this.addBox(g, 0.92, 0.18, 0.24, w * 0.22, h * 0.55 - 0.4, d * 0.5 + 0.16, this.foliageMat, false);
+    this.addBox(g, 0.85, 0.85, 0.12, 0, h * 0.55, -d * 0.5 - 0.05, this.amberGlowMat, false);
+
+    if (hasChimney) {
+      this.addBox(g, 0.68, 2.4, 0.68, w * 0.28, h + 1.35, -d * 0.18, this.darkStoneMat);
+    }
+    this.group.add(g);
+    this.obstacles.push({
+      kind: 'box',
+      id,
+      x,
+      z,
+      halfWidth: w * 0.5 + 0.15,
+      halfDepth: d * 0.5 + 0.15,
+    });
+    this.buildings.push({ id, district, enterable: false, x, z });
+  }
+
+  /**
+   * Model 3: Stone Cottage with Grounded Front Timber Porch & Shuttered Windows.
+   */
+  private buildStoneCottageWithPorch(
+    id: string,
+    district: string,
+    x: number,
+    z: number,
+    y: number,
+    w: number,
+    d: number,
+    h: number,
+    roofMat: THREE.Material,
+  ): void {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    this.addBox(g, w + 0.24, 0.38, d + 0.24, 0, 0.19, 0, this.darkStoneMat);
+    this.addBox(g, w, h, d, 0, h * 0.5, 0, this.stoneWallMat);
+    this.addBox(g, w + 0.16, 0.22, d + 0.16, 0, h - 0.1, 0, this.timberMat, false);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.75, 2.25, 4), roofMat);
+    roof.rotation.y = Math.PI * 0.25;
+    roof.position.y = h + 1.05;
+    roof.castShadow = true;
+    g.add(roof);
+
+    // Front Porch (south +Z side) with grounded stone stoop & twin oak posts
+    const porchZ = d * 0.5 + 0.72;
+    this.addBox(g, w * 0.62, 0.24, 1.45, 0, 0.12, porchZ, this.darkStoneMat, false, true);
+    this.addBox(g, 0.18, 2.45, 0.18, -w * 0.24, 1.28, d * 0.5 + 1.25, this.timberMat);
+    this.addBox(g, 0.18, 2.45, 0.18, w * 0.24, 1.28, d * 0.5 + 1.25, this.timberMat);
+    this.addBox(g, w * 0.66, 0.22, 1.65, 0, 2.52, porchZ, roofMat);
+    // Door + shuttered windows
+    this.addBox(g, 1.1, 2.05, 0.12, 0, 1.05, d * 0.5 + 0.04, this.timberMat);
+    this.addBox(g, 0.72, 0.78, 0.12, -w * 0.28, h * 0.56, d * 0.5 + 0.04, this.amberGlowMat, false);
+    this.addBox(g, 0.72, 0.78, 0.12, w * 0.28, h * 0.56, d * 0.5 + 0.04, this.amberGlowMat, false);
+    this.addBox(g, 0.72, 2.1, 0.72, -w * 0.24, h + 1.1, -d * 0.15, this.darkStoneMat);
+
+    this.group.add(g);
+    this.obstacles.push({
+      kind: 'box',
+      id,
+      x,
+      z: z + 0.35,
+      halfWidth: w * 0.5 + 0.12,
+      halfDepth: d * 0.5 + 0.55,
+    });
+    this.buildings.push({ id, district, enterable: false, x, z });
+  }
+
+  /**
+   * Model 4: L-Shaped Merchant Townhouse with intersecting wing & courtyard crates.
+   */
+  private buildLShapedTownhouse(
+    id: string,
+    district: string,
+    x: number,
+    z: number,
+    y: number,
+    w: number,
+    d: number,
+    h: number,
+    wallMat: THREE.Material,
+    roofMat: THREE.Material,
+  ): void {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    // Main wing
+    this.addBox(g, w + 0.2, 0.36, d * 0.6 + 0.2, 0, 0.18, -d * 0.2, this.darkStoneMat);
+    this.addBox(g, w, h, d * 0.6, 0, h * 0.5, -d * 0.2, wallMat);
+    const mainRoof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d * 0.65) * 0.75, 2.3, 4), roofMat);
+    mainRoof.rotation.y = Math.PI * 0.25;
+    mainRoof.position.set(0, h + 1.08, -d * 0.2);
+    mainRoof.castShadow = true;
+    g.add(mainRoof);
+
+    // Perpendicular side wing
+    const wingW = w * 0.52;
+    const wingD = d * 0.52;
+    this.addBox(g, wingW + 0.16, 0.34, wingD + 0.16, -w * 0.24, 0.17, d * 0.24, this.darkStoneMat);
+    this.addBox(g, wingW, h * 0.88, wingD, -w * 0.24, h * 0.44, d * 0.24, wallMat);
+    const wingRoof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(wingW, wingD) * 0.74, 1.9, 4), roofMat);
+    wingRoof.rotation.y = Math.PI * 0.25;
+    wingRoof.position.set(-w * 0.24, h * 0.88 + 0.9, d * 0.24);
+    wingRoof.castShadow = true;
+    g.add(wingRoof);
+
+    // Courtyard crate & lantern glow
+    this.addBox(g, 0.85, 0.75, 0.85, w * 0.22, 0.38, d * 0.24, this.timberMat);
+    this.addBox(g, 0.78, 0.82, 0.12, w * 0.18, h * 0.55, d * 0.1 + 0.04, this.amberGlowMat, false);
+    this.addBox(g, 0.7, 2.1, 0.7, w * 0.26, h + 1.0, -d * 0.25, this.darkStoneMat);
+
+    this.group.add(g);
+    this.obstacles.push({
+      kind: 'box',
+      id,
+      x,
+      z,
+      halfWidth: w * 0.5 + 0.12,
+      halfDepth: d * 0.5 + 0.12,
     });
     this.buildings.push({ id, district, enterable: false, x, z });
   }
@@ -665,8 +980,8 @@ export class CinzavaleCityBuilder {
         // Glowing blast furnace against West wall
         this.addBox(interior, 2.2, 3.6, 2.8, -3.8, 1.8, 0, this.darkStoneMat);
         this.addBox(interior, 0.4, 1.0, 1.4, -2.6, 0.8, 0, this.hearthEmberMat);
-        // Chimney stack above roof
-        this.addBox(interior, 1.5, 4.2, 1.5, -3.8, 5.8, 0, this.darkStoneMat);
+        // Chimney stack above roof fused into blast furnace
+        this.addBox(interior, 1.5, 4.2, 1.5, -3.8, 5.4, 0, this.darkStoneMat);
         // Heavy anvil near center-west
         this.addBox(interior, 1.1, 0.75, 0.65, -0.5, 0.38, -0.3, this.ironMat);
         // Quenching trough
@@ -690,10 +1005,10 @@ export class CinzavaleCityBuilder {
       radius: 4.4,
     });
 
-    // 4 Surrounding Artisan Workshops
-    this.buildClosedHouse('forge-workshop-1', 'Distrito da Forja', -25, 81, baseY, 6.8, 5.8, 3.8, this.plasterMat, this.roofClayMat);
-    this.buildClosedHouse('forge-workshop-2', 'Distrito da Forja', -45, 84, baseY, 7.2, 6.2, 4.0, this.stoneWallMat, this.roofSlateMat);
-    this.buildClosedHouse('forge-workshop-3', 'Distrito da Forja', -45, 108, baseY, 7.0, 6.0, 3.9, this.plasterWarmMat, this.roofClayMat);
+    // 4 Varied Surrounding Artisan Workshops
+    this.buildGabledTimberHouse('forge-workshop-1', 'Distrito da Forja', -25, 81, baseY, 6.8, 5.8, 3.8, this.plasterMat, this.roofClayMat);
+    this.buildStoneCottageWithPorch('forge-workshop-2', 'Distrito da Forja', -45, 84, baseY, 7.2, 6.2, 4.0, this.roofSlateMat);
+    this.buildLShapedTownhouse('forge-workshop-3', 'Distrito da Forja', -45, 108, baseY, 7.4, 6.8, 3.9, this.plasterWarmMat, this.roofClayMat);
     this.buildClosedHouse('forge-workshop-4', 'Distrito da Forja', -25, 111, baseY, 6.5, 5.5, 3.7, this.plasterMat, this.roofSlateMat);
   }
 
@@ -744,8 +1059,8 @@ export class CinzavaleCityBuilder {
     }
 
     // Merchant Guild Hall & Storehouses behind market
-    this.buildClosedHouse('market-guild-hall', 'Mercado e Comércio', 44, 78, baseY, 8.0, 6.5, 4.2, this.plasterWarmMat, this.roofSlateMat);
-    this.buildClosedHouse('market-store-1', 'Mercado e Comércio', 30, 76, baseY, 6.2, 5.2, 3.6, this.plasterMat, this.roofClayMat);
+    this.buildLShapedTownhouse('market-guild-hall', 'Mercado e Comércio', 44, 78, baseY, 8.2, 7.2, 4.2, this.plasterWarmMat, this.roofSlateMat);
+    this.buildGabledTimberHouse('market-store-1', 'Mercado e Comércio', 30, 76, baseY, 6.2, 5.2, 3.6, this.plasterMat, this.roofClayMat);
   }
 
   private buildTavernAndInn(baseY: number): void {
@@ -851,8 +1166,8 @@ export class CinzavaleCityBuilder {
       },
     });
 
-    // Training Yard enclosed corner markers & weapon racks (centered +25, 66)
-    this.addBox(this.group, 14, 0.14, 15, 26, baseY + 0.03, 66, this.cobbleMat, false, true);
+    // Training Yard compact central flagstone ring (leaves surrounding yard grassy)
+    this.addBox(this.group, 7.2, 0.08, 7.2, 26.5, baseY + 0.02, 66, this.cobbleMat, false, true);
     this.addBox(this.group, 2.8, 1.6, 0.6, 20, baseY + 0.8, 58, this.timberMat);
     this.obstacles.push({ kind: 'box', id: 'yard-rack-n', x: 20, z: 58, halfWidth: 1.5, halfDepth: 0.45 });
 
@@ -935,8 +1250,8 @@ export class CinzavaleCityBuilder {
     });
 
     // Additional warehouses & parked supply wagons
-    this.buildClosedHouse('armazem-2', 'Armazéns e Abastecimento', -47, 62, baseY, 7.0, 8.2, 4.1, this.plasterMat, this.roofSlateMat, false);
-    this.buildClosedHouse('armazem-3', 'Armazéns e Abastecimento', -20, 60, baseY, 6.8, 6.2, 3.8, this.plasterWarmMat, this.roofClayMat, false);
+    this.buildGabledTimberHouse('armazem-2', 'Armazéns e Abastecimento', -47, 62, baseY, 7.0, 8.2, 4.1, this.plasterMat, this.roofSlateMat, false);
+    this.buildStoneCottageWithPorch('armazem-3', 'Armazéns e Abastecimento', -20, 60, baseY, 6.8, 6.0, 3.8, this.roofClayMat);
     this.buildClosedHouse('estabulo-norte', 'Armazéns e Abastecimento', -47, 73, baseY, 7.2, 6.0, 3.6, this.timberMat, this.roofClayMat, false);
 
     // Supply Wagon near (-19, 70)
@@ -1017,9 +1332,9 @@ export class CinzavaleCityBuilder {
     });
 
     // 3 Noble Villas around Administrative Quarter
-    this.buildClosedHouse('villa-nobre-1', 'Área Administrativa', 44, 134, baseY, 8.2, 7.2, 4.6, this.plasterWarmMat, this.roofSlateMat);
-    this.buildClosedHouse('villa-nobre-2', 'Área Administrativa', 44, 149, baseY, 7.8, 6.8, 4.4, this.plasterMat, this.roofClayMat);
-    this.buildClosedHouse('villa-nobre-3', 'Santuário Antigo', 13, 150, baseY, 6.8, 5.8, 4.1, this.stoneWallMat, this.roofSlateMat);
+    this.buildLShapedTownhouse('villa-nobre-1', 'Área Administrativa', 44, 134, baseY, 8.4, 7.6, 4.6, this.plasterWarmMat, this.roofSlateMat);
+    this.buildGabledTimberHouse('villa-nobre-2', 'Área Administrativa', 44, 149, baseY, 7.8, 6.8, 4.4, this.plasterMat, this.roofClayMat);
+    this.buildStoneCottageWithPorch('villa-nobre-3', 'Santuário Antigo', 13, 150, baseY, 6.8, 5.8, 4.1, this.roofSlateMat);
   }
 
   private buildResidentialNeighborhood(baseY: number): void {
@@ -1088,19 +1403,20 @@ export class CinzavaleCityBuilder {
       ['casa-res-16', 14, 140, 5.8, 5.0, 3.5, false],
     ];
 
-    for (const [id, hx, hz, hw, hd, hh, clay] of outerHouses) {
-      this.buildClosedHouse(
-        id,
-        'Bairro Residencial',
-        hx,
-        hz,
-        baseY,
-        hw,
-        hd,
-        hh,
-        clay ? this.plasterWarmMat : this.plasterMat,
-        clay ? this.roofClayMat : this.roofSlateMat,
-      );
+    for (let idx = 0; idx < outerHouses.length; idx++) {
+      const [id, hx, hz, hw, hd, hh, clay] = outerHouses[idx];
+      const wall = clay ? this.plasterWarmMat : this.plasterMat;
+      const roof = clay ? this.roofClayMat : this.roofSlateMat;
+      const variant = idx % 4;
+      if (variant === 0) {
+        this.buildGabledTimberHouse(id, 'Bairro Residencial', hx, hz, baseY, hw, hd, hh, wall, roof);
+      } else if (variant === 1) {
+        this.buildStoneCottageWithPorch(id, 'Bairro Residencial', hx, hz, baseY, hw, hd, hh, roof);
+      } else if (variant === 2) {
+        this.buildLShapedTownhouse(id, 'Bairro Residencial', hx, hz, baseY, hw + 0.5, hd + 0.4, hh, wall, roof);
+      } else {
+        this.buildClosedHouse(id, 'Bairro Residencial', hx, hz, baseY, hw, hd, hh, wall, roof);
+      }
     }
 
     // 2 Stone Wells + Garden Trees
@@ -1140,7 +1456,7 @@ export class CinzavaleCityBuilder {
       radius: 2.8,
     });
 
-    // Cypress-like dark garden trees around plazas & yards
+    // Cypress & courtyard garden trees around plazas & grassy yards
     const treePositions: [number, number][] = [
       [-15, 86],
       [-15, 114],
@@ -1150,6 +1466,10 @@ export class CinzavaleCityBuilder {
       [-39, 98],
       [36, 78],
       [-28, 86],
+      [-14, 105],
+      [14, 72],
+      [-36, 76],
+      [35, 119],
     ];
     for (let i = 0; i < treePositions.length; i++) {
       const [tx, tz] = treePositions[i];
@@ -1158,7 +1478,7 @@ export class CinzavaleCityBuilder {
       const trunk = new THREE.Mesh(this.unitCylGeo, this.woodBarkMat);
       trunk.scale.set(0.28, 2.2, 0.28);
       trunk.position.y = 1.1;
-      const crown = new THREE.Mesh(this.unitConeGeo, this.clothGreenMat);
+      const crown = new THREE.Mesh(this.unitConeGeo, this.foliageMat);
       crown.scale.set(1.4, 3.8, 1.4);
       crown.position.y = 3.5;
       crown.castShadow = true;
@@ -1189,6 +1509,7 @@ export class CinzavaleCityBuilder {
       post.position.set(lx, baseY, lz);
       this.addBox(post, 0.2, 3.2, 0.2, 0, 1.6, 0, this.ironMat);
       this.addBox(post, 0.55, 0.14, 0.14, 0.2, 3.1, 0, this.ironMat, false);
+      this.addBox(post, 0.06, 0.16, 0.06, 0.38, 3.04, 0, this.ironMat, false);
       const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.36, 0.28), this.amberGlowMat);
       bulb.position.set(0.38, 2.86, 0);
       post.add(bulb);

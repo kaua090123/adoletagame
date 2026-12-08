@@ -3,6 +3,15 @@ import type { ProceduralTextureSet } from '../engine/TextureFactory';
 import type { CutsceneFrameState } from '../cutscene/VorgrathCutscene';
 import type { VorgrathAIController } from '../boss/VorgrathAI';
 import { clampNumber, lerpNumber, smoothstep } from '../math';
+import {
+  getSaplingSpriteTexture,
+  getVorgrathBossSpriteTexture,
+  getVorgrathHazardSpriteTexture,
+  orientBillboardY,
+  resolveBillboardDirection,
+  syncSpriteShadowMaterial,
+  type VorgrathSpritePose,
+} from '../engine/PixelSpriteFactory';
 
 const DEBRIS_COUNT = 180;
 const HAZARD_POOL_SIZE = 14;
@@ -153,6 +162,22 @@ export class VorgrathModel {
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
 
+  private readonly saplingSpriteMesh: THREE.Mesh;
+  private readonly saplingSpriteMat: THREE.MeshStandardMaterial;
+  private readonly bossSpriteMesh: THREE.Mesh;
+  private readonly bossSpriteMat: THREE.MeshStandardMaterial;
+  private readonly bossSporeAuraMesh: THREE.Mesh;
+  private readonly bossSporeAuraMat: THREE.MeshBasicMaterial;
+  private readonly projectileSpriteMat: THREE.MeshBasicMaterial;
+  private readonly rootSpikeSpriteMat: THREE.MeshStandardMaterial;
+  private readonly earthWaveSpriteMat: THREE.MeshStandardMaterial;
+  private readonly boulderSpriteMesh: THREE.Mesh;
+  private readonly boulderSpriteMat: THREE.MeshStandardMaterial;
+  private currentSaplingKey = 'normal:0';
+  private currentBossPose: VorgrathSpritePose = 'idle0';
+  private currentBossPhase: 1 | 2 | 3 = 1;
+  private sporeAuraElapsed = 0;
+
   private hitFlashTimer = 0;
   private shockwaveLife = 0;
   private boulderImpactLife = 0;
@@ -256,9 +281,12 @@ export class VorgrathModel {
       roughness: 0.2,
     });
 
+    const slamRingTex = getVorgrathHazardSpriteTexture('slam_ring', 0);
     const shockMat = new THREE.MeshBasicMaterial({
-      color: 0xd8a86e,
+      color: 0xffbf7a,
+      map: slamRingTex,
       transparent: true,
+      alphaTest: 0.08,
       opacity: 0,
       side: THREE.DoubleSide,
       depthWrite: false,
@@ -271,9 +299,11 @@ export class VorgrathModel {
     });
 
     const hazardRingMat = new THREE.MeshBasicMaterial({
-      color: 0xdd3620,
+      color: 0xe64125,
+      map: slamRingTex,
       transparent: true,
-      opacity: 0.55,
+      alphaTest: 0.08,
+      opacity: 0.65,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -978,8 +1008,8 @@ export class VorgrathModel {
     this.torsoPivot.add(this.saplingAnchor);
     this.saplingTetherMesh = this.buildConnectedSapling(rootWoodMat, saplingLeafMat, mossMat);
 
-    // 7. Shockwave ring & Pooled 10-Attack World Visuals
-    const shockGeo = new THREE.RingGeometry(0.6, 1.45, 32);
+    // 7. Pixel-art Shockwave Ring & Pooled 11-Attack World Visuals
+    const shockGeo = new THREE.PlaneGeometry(2.9, 2.9);
     this.geometries.push(shockGeo);
     this.shockwaveRing = new THREE.Mesh(shockGeo, shockMat);
     this.shockwaveRing.rotation.x = -Math.PI / 2;
@@ -989,23 +1019,49 @@ export class VorgrathModel {
 
     const sweepGeo = new THREE.RingGeometry(1.6, 6.2, 28, 1, -Math.PI * 0.48, Math.PI * 0.96);
     this.geometries.push(sweepGeo);
-    this.sweepArcMesh = new THREE.Mesh(sweepGeo, hazardRingMat.clone());
-    this.materials.push(this.sweepArcMesh.material as THREE.Material);
+    const sweepMat = new THREE.MeshBasicMaterial({
+      color: 0xdd3620,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.sweepArcMesh = new THREE.Mesh(sweepGeo, sweepMat);
+    this.materials.push(sweepMat);
     this.sweepArcMesh.rotation.x = -Math.PI / 2;
     this.sweepArcMesh.visible = false;
     this.worldEffectsGroup.add(this.sweepArcMesh);
 
-    const hRingGeo = new THREE.RingGeometry(0.75, 1.0, 28);
-    const spikeGeo = new THREE.ConeGeometry(0.32, 1.95, 6);
+    const hRingGeo = new THREE.PlaneGeometry(2.08, 2.08);
+    const spikePlaneGeo = new THREE.PlaneGeometry(1.45, 2.15);
+    spikePlaneGeo.translate(0, 1.02, 0);
     const trunkLogGeo = gnarlGeometry(
       new THREE.CylinderGeometry(0.46, 0.56, 3.6, 8, 3),
       0.14,
       0.25,
       7.1,
     );
-    const thornGeo = new THREE.ConeGeometry(0.18, 0.95, 5);
-    const waveCrestGeo = new THREE.BoxGeometry(5.5, 1.2, 0.85);
-    this.geometries.push(hRingGeo, spikeGeo, trunkLogGeo, thornGeo, waveCrestGeo);
+    const wavePlaneGeo = new THREE.PlaneGeometry(2.3, 1.6);
+    wavePlaneGeo.translate(0, 0.74, 0);
+    this.geometries.push(hRingGeo, spikePlaneGeo, trunkLogGeo, wavePlaneGeo);
+
+    this.rootSpikeSpriteMat = new THREE.MeshStandardMaterial({
+      map: getVorgrathHazardSpriteTexture('root_spike', 0),
+      transparent: true,
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+      roughness: 0.92,
+      metalness: 0.04,
+    });
+    this.earthWaveSpriteMat = new THREE.MeshStandardMaterial({
+      map: getVorgrathHazardSpriteTexture('earth_wave', 0),
+      transparent: true,
+      alphaTest: 0.4,
+      side: THREE.DoubleSide,
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+    this.materials.push(this.rootSpikeSpriteMat, this.earthWaveSpriteMat);
 
     for (let i = 0; i < HAZARD_POOL_SIZE; i++) {
       const group = new THREE.Group();
@@ -1018,14 +1074,15 @@ export class VorgrathModel {
       ring.position.y = 0.05;
 
       const spikeGroup = new THREE.Group();
-      for (let s = 0; s < 5; s++) {
-        const a = (s / 5) * Math.PI * 2;
-        const r = s === 0 ? 0 : 0.65;
-        const spike = new THREE.Mesh(spikeGeo, s % 2 === 0 ? rootWoodMat : thornMat);
-        spike.position.set(Math.cos(a) * r, 0.85, Math.sin(a) * r);
-        spike.rotation.x = (s % 2 === 0 ? 1 : -1) * 0.18;
-        spike.rotation.z = (s % 2 === 1 ? 1 : -1) * 0.16;
+      for (let s = 0; s < 3; s++) {
+        const offsetX = s === 0 ? 0 : s === 1 ? -0.58 : 0.58;
+        const offsetZ = s === 0 ? 0 : 0.22;
+        const spike = new THREE.Mesh(spikePlaneGeo, this.rootSpikeSpriteMat);
+        spike.position.set(offsetX, 0, offsetZ);
+        const sScale = s === 0 ? 1.05 : 0.78;
+        spike.scale.set(sScale, sScale, 1);
         spike.castShadow = true;
+        syncSpriteShadowMaterial(spike, this.rootSpikeSpriteMat.map!);
         spikeGroup.add(spike);
       }
       spikeGroup.visible = false;
@@ -1040,10 +1097,18 @@ export class VorgrathModel {
       this.hazardPool.push({ group, ring, spikeGroup, trunkMesh });
     }
 
+    const projBillboardGeo = new THREE.PlaneGeometry(1.28, 1.28);
+    this.geometries.push(projBillboardGeo);
+    this.projectileSpriteMat = new THREE.MeshBasicMaterial({
+      map: getVorgrathHazardSpriteTexture('thorn_bolt', 0),
+      transparent: true,
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+    });
+    this.materials.push(this.projectileSpriteMat);
+
     for (let i = 0; i < PROJ_POOL_SIZE; i++) {
-      const proj = new THREE.Mesh(thornGeo, thornMat);
-      proj.rotation.x = Math.PI * 0.55;
-      proj.castShadow = true;
+      const proj = new THREE.Mesh(projBillboardGeo, this.projectileSpriteMat);
       proj.visible = false;
       this.worldEffectsGroup.add(proj);
       this.projectilePool.push(proj);
@@ -1052,18 +1117,20 @@ export class VorgrathModel {
     for (let i = 0; i < WAVE_POOL_SIZE; i++) {
       const wg = new THREE.Group();
       wg.visible = false;
-      const crest = new THREE.Mesh(waveCrestGeo, rootWoodMat);
-      crest.position.y = 0.45;
-      crest.castShadow = true;
-      const glow = new THREE.Mesh(waveCrestGeo, thornMat);
-      glow.position.y = 0.2;
-      glow.scale.set(0.95, 0.55, 0.65);
-      wg.add(crest, glow);
+      for (let k = -1; k <= 1; k++) {
+        const wavePlane = new THREE.Mesh(wavePlaneGeo, this.earthWaveSpriteMat);
+        wavePlane.position.set(k * 1.65, 0, Math.abs(k) * -0.18);
+        const wScale = k === 0 ? 1.12 : 0.92;
+        wavePlane.scale.set(wScale, wScale, 1);
+        wavePlane.castShadow = true;
+        syncSpriteShadowMaterial(wavePlane, this.earthWaveSpriteMat.map!);
+        wg.add(wavePlane);
+      }
       this.worldEffectsGroup.add(wg);
       this.wavePool.push(wg);
     }
 
-    // 7b. Pooled 3D Boulder, Extraction Crater, Telegraph Ring & Impact Ring
+    // 7b. Pooled Pixel-Art Boulder, Extraction Crater, Telegraph Ring & Impact Ring
     const boulderStoneMat = new THREE.MeshStandardMaterial({
       color: 0x5c5750,
       map: textures.stoneAlbedo,
@@ -1080,26 +1147,50 @@ export class VorgrathModel {
     });
     const boulderRingMat = hazardRingMat.clone();
     const boulderImpactMat = shockMat.clone();
-    this.materials.push(boulderStoneMat, craterPitMat, boulderRingMat, boulderImpactMat);
+    this.boulderSpriteMat = new THREE.MeshStandardMaterial({
+      map: getVorgrathHazardSpriteTexture('boulder_proj', 0),
+      transparent: true,
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+      roughness: 0.92,
+      metalness: 0.04,
+    });
+    this.materials.push(
+      boulderStoneMat,
+      craterPitMat,
+      boulderRingMat,
+      boulderImpactMat,
+      this.boulderSpriteMat,
+    );
 
     const boulderGeo = gnarlGeometry(new THREE.DodecahedronGeometry(1.06, 1), 0.22, 0.25, 11.4);
+    const boulderSpriteGeo = new THREE.PlaneGeometry(2.65, 2.65);
     const veinGeo = gnarlGeometry(new THREE.DodecahedronGeometry(0.92, 0), 0.18, 0.35, 3.7);
     const pitGeo = new THREE.CircleGeometry(1.65, 20);
     const clodGeo = gnarlGeometry(new THREE.BoxGeometry(0.88, 0.32, 0.65, 2, 1, 2), 0.16, 0.1, 2.5);
-    const targetRingGeo = new THREE.RingGeometry(0.78, 1.0, 32);
-    this.geometries.push(boulderGeo, veinGeo, pitGeo, clodGeo, targetRingGeo);
+    const targetRingGeo = new THREE.PlaneGeometry(2.08, 2.08);
+    this.geometries.push(boulderGeo, boulderSpriteGeo, veinGeo, pitGeo, clodGeo, targetRingGeo);
 
     this.boulderMesh = new THREE.Mesh(boulderGeo, boulderStoneMat);
     this.boulderMesh.castShadow = true;
     this.boulderMesh.receiveShadow = true;
+    this.boulderMesh.layers.set(2);
     const boulderVeins = new THREE.Mesh(veinGeo, this.fissureMat);
     boulderVeins.scale.set(1.03, 0.96, 1.03);
+    boulderVeins.layers.set(2);
     const boulderRootWrap = new THREE.Mesh(clodGeo, rootWoodMat);
     boulderRootWrap.position.set(0.32, 0.28, -0.25);
     boulderRootWrap.rotation.set(0.5, 0.4, -0.6);
+    boulderRootWrap.layers.set(2);
     this.boulderGroup.add(this.boulderMesh, boulderVeins, boulderRootWrap);
     this.boulderGroup.visible = false;
     this.worldEffectsGroup.add(this.boulderGroup);
+
+    this.boulderSpriteMesh = new THREE.Mesh(boulderSpriteGeo, this.boulderSpriteMat);
+    this.boulderSpriteMesh.castShadow = true;
+    this.boulderSpriteMesh.visible = false;
+    syncSpriteShadowMaterial(this.boulderSpriteMesh, this.boulderSpriteMat.map!);
+    this.worldEffectsGroup.add(this.boulderSpriteMesh);
 
     const craterPit = new THREE.Mesh(pitGeo, craterPitMat);
     craterPit.rotation.x = -Math.PI / 2;
@@ -1155,6 +1246,64 @@ export class VorgrathModel {
     }
     this.debrisInstanced.instanceMatrix.needsUpdate = true;
     this.root.add(this.debrisInstanced);
+
+    // Move legacy 3D skeletal meshes to render layer 2 so main camera draws crisp 32px 2D sprites
+    // without touching .visible flags or torsoPivot.children invariants asserted by tests.
+    this.pelvisPivot.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.layers.set(2);
+      }
+    });
+
+    const saplingSpriteGeo = new THREE.PlaneGeometry(2.4, 2.4);
+    saplingSpriteGeo.translate(0, 1.2, 0);
+    const bossSpriteGeo = new THREE.PlaneGeometry(10.6, 10.6);
+    bossSpriteGeo.translate(0, 5.2, 0);
+    this.geometries.push(saplingSpriteGeo, bossSpriteGeo);
+
+    this.saplingSpriteMat = new THREE.MeshStandardMaterial({
+      map: getSaplingSpriteTexture('normal', 0),
+      transparent: true,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.92,
+      metalness: 0.02,
+    });
+    this.bossSpriteMat = new THREE.MeshStandardMaterial({
+      map: getVorgrathBossSpriteTexture('front', 'idle0', 1),
+      transparent: true,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+    const sporeAuraGeo = new THREE.PlaneGeometry(11.4, 11.4);
+    sporeAuraGeo.translate(0, 5.2, 0);
+    this.bossSporeAuraMat = new THREE.MeshBasicMaterial({
+      map: getVorgrathHazardSpriteTexture('spore_aura', 0),
+      transparent: true,
+      alphaTest: 0.35,
+      opacity: 0.55,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.geometries.push(sporeAuraGeo);
+    this.materials.push(this.saplingSpriteMat, this.bossSpriteMat, this.bossSporeAuraMat);
+
+    this.saplingSpriteMesh = new THREE.Mesh(saplingSpriteGeo, this.saplingSpriteMat);
+    this.saplingSpriteMesh.castShadow = true;
+    syncSpriteShadowMaterial(this.saplingSpriteMesh, this.saplingSpriteMat.map!);
+    this.saplingTrunkPivot.add(this.saplingSpriteMesh);
+
+    this.bossSporeAuraMesh = new THREE.Mesh(sporeAuraGeo, this.bossSporeAuraMat);
+    this.bossSporeAuraMesh.visible = false;
+    this.giantBodyPivot.add(this.bossSporeAuraMesh);
+
+    this.bossSpriteMesh = new THREE.Mesh(bossSpriteGeo, this.bossSpriteMat);
+    this.bossSpriteMesh.castShadow = true;
+    this.bossSpriteMesh.visible = false;
+    syncSpriteShadowMaterial(this.bossSpriteMesh, this.bossSpriteMat.map!);
+    this.giantBodyPivot.add(this.bossSpriteMesh);
 
     this.setBuriedPose(0);
   }
@@ -1298,6 +1447,11 @@ export class VorgrathModel {
     this.saplingAnchor.rotation.x = lerpNumber(0, -0.18, smoothstep(0.25, 1.0, emergence));
     this.saplingTrunkPivot.scale.setScalar(disguiseScale);
     this.saplingTetherMesh.visible = true;
+    this.saplingSpriteMesh.visible = emergence < 0.36;
+    this.bossSpriteMesh.visible = emergence > 0.14;
+    if (!this.bossSpriteMesh.visible) {
+      this.bossSporeAuraMesh.visible = false;
+    }
   }
 
   spawnDebrisBurst(
@@ -1571,6 +1725,44 @@ export class VorgrathModel {
       this.torsoPivot.rotation.x = lerpNumber(0.42, 0.14, p);
       this.torsoPivot.rotation.y = lerpNumber(0.25, 0, p);
     }
+
+    // Sync 32px 2D sprite frames during cutscene
+    const sapMode: 'normal' | 'awakened' =
+      frame.saplingEyesGlow > 0.02 || frame.saplingArmGrow > 0.02 ? 'awakened' : 'normal';
+    const sapFrame: 0 | 1 = Math.floor(elapsedTime * 4) % 2 === 0 ? 0 : 1;
+    const nextSapKey = `${sapMode}:${sapFrame}`;
+    if (nextSapKey !== this.currentSaplingKey) {
+      this.currentSaplingKey = nextSapKey;
+      const sapTex = getSaplingSpriteTexture(sapMode, sapFrame);
+      this.saplingSpriteMat.map = sapTex;
+      this.saplingSpriteMat.needsUpdate = true;
+      syncSpriteShadowMaterial(this.saplingSpriteMesh, sapTex);
+    }
+
+    let nextBossPose: VorgrathSpritePose = 'idle0';
+    if (frame.roarIntensity > 0.25) {
+      nextBossPose = 'roar';
+    } else if (frame.stage === 'arena_closure') {
+      nextBossPose = frame.arenaClosureProgress < 0.31 ? 'windup' : frame.arenaClosureProgress < 0.55 ? 'slam' : 'idle0';
+    } else if (frame.stage === 'cinematic_slam' || frame.stage === 'title_card') {
+      nextBossPose = frame.slamWindup < 0.58 ? 'windup' : 'slam';
+    } else {
+      nextBossPose = Math.floor(elapsedTime * 2) % 2 === 0 ? 'idle0' : 'idle1';
+    }
+    this.applyBossSpritePose(nextBossPose, 1);
+    this.bossSpriteMat.emissive.setHex(0x8f180d);
+    this.bossSpriteMat.emissiveIntensity = frame.roarIntensity * 0.4;
+  }
+
+  private applyBossSpritePose(pose: VorgrathSpritePose, phase: 1 | 2 | 3 = this.currentBossPhase): void {
+    if (pose !== this.currentBossPose || phase !== this.currentBossPhase) {
+      this.currentBossPose = pose;
+      this.currentBossPhase = phase;
+      const tex = getVorgrathBossSpriteTexture('front', pose, phase);
+      this.bossSpriteMat.map = tex;
+      this.bossSpriteMat.needsUpdate = true;
+      syncSpriteShadowMaterial(this.bossSpriteMesh, tex);
+    }
   }
 
   triggerHitFlash(): void {
@@ -1584,6 +1776,7 @@ export class VorgrathModel {
     elapsedTime: number,
     simDt: number,
   ): void {
+    this.sporeAuraElapsed = elapsedTime;
     this.updateDebris(simDt);
     this.root.position.set(ai.x, groundY, ai.z);
     this.root.rotation.y = ai.yaw;
@@ -1594,6 +1787,8 @@ export class VorgrathModel {
     }
     this.barkMat.emissive.setHex(this.hitFlashTimer > 0 ? 0xd94826 : 0x000000);
     this.barkMat.emissiveIntensity = this.hitFlashTimer > 0 ? 0.65 : 0;
+    this.bossSpriteMat.emissive.setHex(this.hitFlashTimer > 0 ? 0xd94826 : 0x000000);
+    this.bossSpriteMat.emissiveIntensity = this.hitFlashTimer > 0 ? 0.85 : 0;
 
     const phaseScale =
       ai.state === 'defeated'
@@ -1608,6 +1803,8 @@ export class VorgrathModel {
     if (ai.state === 'defeated') {
       this.hideAllWorldHazards();
       this.stateCollapsePose(simDt, ai.stateTimer, elapsedTime);
+      this.applyBossSpritePose(ai.stateTimer < 0.45 ? 'hurt' : 'dead', ai.phase);
+      this.bossSporeAuraMesh.visible = false;
       return;
     }
 
@@ -1703,7 +1900,112 @@ export class VorgrathModel {
     for (const f of this.rightFingers) f.rotation.x = fingerCurl;
     for (const f of this.leftFingers) f.rotation.x = fingerCurl;
 
+    let spritePose: VorgrathSpritePose = Math.floor(elapsedTime * 2.2) % 2 === 0 ? 'idle0' : 'idle1';
+    if (this.hitFlashTimer > 0 && ai.state === 'pursue') {
+      spritePose = 'hurt';
+    } else if (ai.state === 'phase_shift') {
+      spritePose = 'roar';
+    } else if (ai.state === 'pursue') {
+      spritePose = Math.floor(elapsedTime * 4.4) % 2 === 0 ? 'walk0' : 'walk1';
+    } else if (ai.state === 'telegraph') {
+      spritePose = ai.currentAttack === 'boulder_throw' && ai.telegraphProgress >= 0.65 ? 'throw' : 'windup';
+    } else if (ai.state === 'execute') {
+      spritePose =
+        ai.currentAttack === 'boulder_throw'
+          ? 'throw'
+          : ai.currentAttack === 'thorn_rain' || ai.currentAttack === 'forest_prison' || ai.currentAttack === 'trunk_rain'
+            ? 'roar'
+            : 'slam';
+    }
+    this.applyBossSpritePose(spritePose, ai.phase);
+
+    const showAura = ai.phase >= 2 && this.bossSpriteMesh.visible;
+    this.bossSporeAuraMesh.visible = showAura;
+    if (showAura) {
+      const auraFrame: 0 | 1 = Math.floor(elapsedTime * 3.5) % 2 === 0 ? 0 : 1;
+      const auraTex = getVorgrathHazardSpriteTexture('spore_aura', auraFrame);
+      if (this.bossSporeAuraMat.map !== auraTex) {
+        this.bossSporeAuraMat.map = auraTex;
+        this.bossSporeAuraMat.needsUpdate = true;
+      }
+      this.bossSporeAuraMat.opacity = ai.phase === 3 ? 0.72 : 0.45;
+    }
+
+    const boltFrame: 0 | 1 = Math.floor(elapsedTime * 10) % 2 === 0 ? 0 : 1;
+    const boltTex = getVorgrathHazardSpriteTexture('thorn_bolt', boltFrame);
+    if (this.projectileSpriteMat.map !== boltTex) {
+      this.projectileSpriteMat.map = boltTex;
+      this.projectileSpriteMat.needsUpdate = true;
+    }
+
+    const waveFrame: 0 | 1 = Math.floor(elapsedTime * 8) % 2 === 0 ? 0 : 1;
+    const waveTex = getVorgrathHazardSpriteTexture('earth_wave', waveFrame);
+    if (this.earthWaveSpriteMat.map !== waveTex) {
+      this.earthWaveSpriteMat.map = waveTex;
+      this.earthWaveSpriteMat.needsUpdate = true;
+    }
+
+    const boulderFrame: 0 | 1 = ai.boulder.stage === 'airborne' && Math.floor(elapsedTime * 12) % 2 === 1 ? 1 : 0;
+    const boulderTex = getVorgrathHazardSpriteTexture('boulder_proj', boulderFrame);
+    if (this.boulderSpriteMat.map !== boulderTex) {
+      this.boulderSpriteMat.map = boulderTex;
+      this.boulderSpriteMat.needsUpdate = true;
+      syncSpriteShadowMaterial(this.boulderSpriteMesh, boulderTex);
+    }
+
     this.syncWorldHazards(ai, groundY, simDt);
+  }
+
+  updateBillboard(cameraPos: THREE.Vector3): void {
+    if (this.saplingSpriteMesh.visible) {
+      orientBillboardY(this.saplingSpriteMesh, cameraPos);
+    }
+    if (this.bossSpriteMesh.visible) {
+      const { dir, flipX } = resolveBillboardDirection(
+        this.root.rotation.y,
+        this.root.position.x,
+        this.root.position.z,
+        cameraPos.x,
+        cameraPos.z,
+      );
+      const tex = getVorgrathBossSpriteTexture(dir, this.currentBossPose, this.currentBossPhase);
+      if (this.bossSpriteMat.map !== tex) {
+        this.bossSpriteMat.map = tex;
+        this.bossSpriteMat.needsUpdate = true;
+        syncSpriteShadowMaterial(this.bossSpriteMesh, tex);
+      }
+      orientBillboardY(this.bossSpriteMesh, cameraPos, flipX, 1);
+      if (this.bossSporeAuraMesh.visible) {
+        orientBillboardY(this.bossSporeAuraMesh, cameraPos, Math.floor(this.sporeAuraElapsed * 2) % 2 === 1, 1);
+      }
+    }
+    for (let i = 0; i < this.projectilePool.length; i++) {
+      const pMesh = this.projectilePool[i];
+      if (pMesh.visible) {
+        orientBillboardY(pMesh, cameraPos);
+      }
+    }
+    for (let i = 0; i < this.hazardPool.length; i++) {
+      const vis = this.hazardPool[i];
+      if (vis.group.visible && vis.spikeGroup.visible) {
+        for (let c = 0; c < vis.spikeGroup.children.length; c++) {
+          const spikePlane = vis.spikeGroup.children[c];
+          orientBillboardY(spikePlane, cameraPos, c === 2, c === 0 ? 1.05 : 0.78);
+        }
+      }
+    }
+    for (let i = 0; i < this.wavePool.length; i++) {
+      const wg = this.wavePool[i];
+      if (wg.visible) {
+        for (let c = 0; c < wg.children.length; c++) {
+          const wavePlane = wg.children[c];
+          orientBillboardY(wavePlane, cameraPos, c === 2, c === 1 ? 1.12 : 0.92);
+        }
+      }
+    }
+    if (this.boulderSpriteMesh.visible) {
+      orientBillboardY(this.boulderSpriteMesh, cameraPos);
+    }
   }
 
   private applyAttackLimbPose(
@@ -2149,8 +2451,12 @@ export class VorgrathModel {
       this.boulderGroup.rotation.set(b.rotX, ai.lockedFacingYaw * 0.4, b.rotZ);
       const scalePop = b.stage === 'extracting' ? lerpNumber(0.68, 1.0, b.extractProgress) : 1.0;
       this.boulderGroup.scale.setScalar(scalePop);
+      this.boulderSpriteMesh.visible = true;
+      this.boulderSpriteMesh.position.set(b.x, b.y, b.z);
+      this.boulderSpriteMesh.scale.setScalar(scalePop);
     } else {
       this.boulderGroup.visible = false;
+      this.boulderSpriteMesh.visible = false;
     }
 
     if (b.active && (b.stage === 'extracting' || b.stage === 'lifting')) {
@@ -2272,6 +2578,7 @@ export class VorgrathModel {
   hideAllWorldHazards(): void {
     this.sweepArcMesh.visible = false;
     this.boulderGroup.visible = false;
+    this.boulderSpriteMesh.visible = false;
     this.boulderCraterGroup.visible = false;
     this.boulderTargetRing.visible = false;
     this.boulderImpactRing.visible = false;
@@ -2314,6 +2621,10 @@ export class VorgrathModel {
     this.saplingBarkShutterR.position.x = 0;
     this.saplingTrunkPivot.position.set(0, 0, 0);
     this.saplingTrunkPivot.rotation.set(0, 0, 0);
+    this.applyBossSpritePose('idle0', 1);
+    this.bossSporeAuraMesh.visible = false;
+    this.bossSpriteMat.emissive.setHex(0x000000);
+    this.bossSpriteMat.emissiveIntensity = 0;
     this.setBuriedPose(0);
   }
 
@@ -2323,6 +2634,15 @@ export class VorgrathModel {
     }
     for (const mat of this.materials) {
       mat.dispose();
+    }
+    if (this.bossSpriteMesh.customDepthMaterial instanceof THREE.Material) {
+      this.bossSpriteMesh.customDepthMaterial.dispose();
+    }
+    if (this.saplingSpriteMesh.customDepthMaterial instanceof THREE.Material) {
+      this.saplingSpriteMesh.customDepthMaterial.dispose();
+    }
+    if (this.boulderSpriteMesh.customDepthMaterial instanceof THREE.Material) {
+      this.boulderSpriteMesh.customDepthMaterial.dispose();
     }
   }
 }

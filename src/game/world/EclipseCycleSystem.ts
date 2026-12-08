@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { clampNumber, smoothstep, terrainHeightAt } from '../math';
 import type { ProceduralTextureSet } from '../engine/TextureFactory';
+import {
+  getSpecterSpriteTexture,
+  orientBillboardY,
+  resolveBillboardDirection,
+} from '../engine/PixelSpriteFactory';
 
 export type EclipsePhaseId = 'dusk' | 'eclipse_total' | 'dawn';
 
@@ -74,49 +79,33 @@ export class EclipseSpecter {
   private hasStruckThisSwing = false;
   private hitFlashTimer = 0;
 
-  private readonly bodyMesh: THREE.Mesh;
-  private readonly haloRing: THREE.Mesh;
-  private readonly bodyMat: THREE.MeshStandardMaterial;
-  private readonly haloMat: THREE.MeshBasicMaterial;
+  private readonly spriteMesh: THREE.Mesh;
+  private readonly spriteMat: THREE.MeshStandardMaterial;
+  private animFrame: 0 | 1 = 0;
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
 
-  constructor(textures: ProceduralTextureSet) {
+  constructor(_textures: ProceduralTextureSet) {
     this.group.name = 'EspectroDoEclipse';
 
-    this.bodyMat = new THREE.MeshStandardMaterial({
-      color: 0x261224,
-      emissive: 0xc82b2b,
-      emissiveIntensity: 1.35,
-      map: textures.barkAlbedo,
-      roughness: 0.45,
-      metalness: 0.35,
-    });
-    this.haloMat = new THREE.MeshBasicMaterial({
-      color: 0xff5438,
-      transparent: true,
-      opacity: 0.72,
+    this.spriteMat = new THREE.MeshStandardMaterial({
+      map: getSpecterSpriteTexture('front', 'idle', 0),
+      alphaTest: 0.5,
       side: THREE.DoubleSide,
-      depthWrite: false,
+      emissive: 0x5c1118,
+      emissiveIntensity: 0.45,
+      roughness: 0.5,
+      metalness: 0.15,
     });
 
-    const torsoGeo = new THREE.ConeGeometry(0.62, 2.35, 7);
-    const headGeo = new THREE.OctahedronGeometry(0.32, 0);
-    const haloGeo = new THREE.TorusGeometry(0.68, 0.06, 8, 24);
-    this.geometries.push(torsoGeo, headGeo, haloGeo);
-    this.materials.push(this.bodyMat, this.haloMat);
+    const spriteGeo = new THREE.PlaneGeometry(2.55, 2.55);
+    this.geometries.push(spriteGeo);
+    this.materials.push(this.spriteMat);
 
-    this.bodyMesh = new THREE.Mesh(torsoGeo, this.bodyMat);
-    this.bodyMesh.position.y = 1.35;
-    this.bodyMesh.castShadow = true;
+    this.spriteMesh = new THREE.Mesh(spriteGeo, this.spriteMat);
+    this.spriteMesh.position.y = 1.45;
 
-    const head = new THREE.Mesh(headGeo, this.bodyMat);
-    head.position.y = 2.55;
-
-    this.haloRing = new THREE.Mesh(haloGeo, this.haloMat);
-    this.haloRing.position.set(0, 2.45, -0.15);
-
-    this.group.add(this.bodyMesh, head, this.haloRing);
+    this.group.add(this.spriteMesh);
     this.group.visible = false;
   }
 
@@ -167,8 +156,8 @@ export class EclipseSpecter {
 
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
-      this.bodyMat.emissive.setHex(this.hitFlashTimer > 0 ? 0xffc878 : 0xc82b2b);
-      this.bodyMat.emissiveIntensity = this.hitFlashTimer > 0 ? 2.6 : 1.35;
+      this.spriteMat.emissive.setHex(this.hitFlashTimer > 0 ? 0xffc878 : 0x5c1118);
+      this.spriteMat.emissiveIntensity = this.hitFlashTimer > 0 ? 1.8 : 0.45;
     }
 
     const dx = playerX - this.x;
@@ -226,12 +215,34 @@ export class EclipseSpecter {
     const hover = Math.sin(elapsedTime * 3.4) * 0.16;
     this.group.position.set(this.x, groundY + hover, this.z);
     this.group.rotation.y = this.yaw;
-    this.haloRing.rotation.z = elapsedTime * 2.2;
-    this.haloRing.scale.setScalar(
-      this.actionState === 'windup' ? 1.32 : this.actionState === 'strike' ? 1.55 : 1.0,
+    this.animFrame = Math.floor(elapsedTime * 3.2) % 2 === 0 ? 0 : 1;
+    const scaleBoost =
+      this.actionState === 'windup' ? 1.12 : this.actionState === 'strike' ? 1.22 : 1.0;
+    this.spriteMesh.scale.set(
+      (this.spriteMesh.scale.x < 0 ? -1 : 1) * scaleBoost,
+      scaleBoost,
+      1,
     );
 
     return { attackImpactDamage: impactDamage };
+  }
+
+  updateBillboard(cameraPos: THREE.Vector3): void {
+    if (!this.group.visible) return;
+    const { dir, flipX } = resolveBillboardDirection(
+      this.yaw,
+      this.x,
+      this.z,
+      cameraPos.x,
+      cameraPos.z,
+    );
+    const tex = getSpecterSpriteTexture(dir, this.actionState, this.animFrame);
+    if (this.spriteMat.map !== tex) {
+      this.spriteMat.map = tex;
+      this.spriteMat.needsUpdate = true;
+    }
+    const s = Math.abs(this.spriteMesh.scale.y);
+    orientBillboardY(this.spriteMesh, cameraPos, flipX, s);
   }
 
   dispose(): void {
